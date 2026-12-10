@@ -1050,10 +1050,16 @@ async function init() {
 
   // Load data in parallel
   try {
+    // Con señal se guarda una copia; sin señal se usa esa copia (antes, sin
+    // señal, no aparecía ninguna empresa).
+    const conCopia = async (url, clave) => {
+      try { const d = await apiExt(url); await ARStorage.set(clave, d); return d; }
+      catch { return (await ARStorage.get(clave)) || []; }
+    };
     const [destinos, auditorias, colegas] = await Promise.all([
-      apiExt('/api/config/destinos').catch(()=>[]),
-      apiExt('/api/extintores/auditorias').catch(()=>[]),
-      AUTH.empleadoId ? apiExt('/api/extintores/colegas').catch(()=>[]) : Promise.resolve([]),
+      conCopia('/api/config/destinos', 'cache_destinos'),
+      conCopia('/api/extintores/auditorias', 'ext_cache_auditorias'),
+      AUTH.empleadoId ? conCopia('/api/extintores/colegas', 'ext_cache_colegas') : Promise.resolve([]),
     ]);
     APP.destinos   = destinos;
     APP.auditorias = auditorias;
@@ -1063,7 +1069,10 @@ async function init() {
   // Restore offline drafts
   try {
     const draft = await ARStorage.get('ext_draft');
-    if (draft) APP.currentAudit = draft;
+    if (draft) {
+      APP.currentAudit = draft;
+      if (!draft.uid) { draft.uid = nuevoUid(); draft._rev = Date.now(); }
+    }
   } catch(e) {}
 
   renderDestinosSelect();
@@ -1107,13 +1116,41 @@ function setSyncStatus(estado) {
   el.style.background = s.bg;
 }
 
+// ── Identidad y cambios de cada relevamiento (10/12/2026) ───────────────────
+// uid: propio de cada relevamiento; el servidor lo actualiza en vez de crear otro.
+// _rev: momento del último cambio real. _revEnviada: lo último que confirmó el servidor.
+function nuevoUid() {
+  if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+  return 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, () => Math.floor(Math.random()*16).toString(16));
+}
+function _huella(audit) {
+  return JSON.stringify(audit, (k, v) => {
+    if (k === 'server_id' || k.startsWith('_')) return undefined;
+    if (typeof v === 'string' && v.length > 300) return v.length + v.slice(0, 40) + v.slice(-40);
+    return v;
+  });
+}
+const tieneCambiosSinEnviar = (a) => !!(a && a._rev && a._rev !== a._revEnviada);
+
 function saveToStorage() {
-  if (APP.currentAudit) {
-    ARStorage.set('ext_draft', APP.currentAudit).catch(()=>{});
-  }
+  const a = APP.currentAudit;
+  if (!a) return;
+  if (!a.uid) a.uid = nuevoUid();
+  const h = _huella(a);
+  if (a._huella === undefined) a._huella = h;
+  else if (a._huella !== h) { a._huella = h; a._rev = Date.now(); }
+  ARStorage.set('ext_draft', a).catch(()=>{});
 }
 
-// Autosave al servidor cada 30 segundos si hay auditoría activa y conexión
+// Antes de empezar o cargar otro relevamiento: lo que no se envió pasa a la
+// cola, para que no lo pise el nuevo (hay un solo borrador en edición).
+async function resguardarActual() {
+  const a = APP.currentAudit;
+  if (!a) return;
+  saveAuditData();
+  if (tieneCambiosSinEnviar(a)) await _encolarOffline(_buildPayload(a));
+}
+
 let _autosaveInterval = null;
 function iniciarAutosave() {
   if (_autosaveInterval) clearInterval(_autosaveInterval);
@@ -1126,11 +1163,12 @@ function iniciarAutosave() {
 async function autosaveAudit() {
   if (!APP.currentAudit) return;
   saveToStorage(); // siempre guardar local primero
+  if (!tieneCambiosSinEnviar(APP.currentAudit)) return; // nada nuevo que mandar
   if (!navigator.onLine) { setSyncStatus('offline'); return; }
   setSyncStatus('saving');
   try {
     await _enviarAuditServidor(APP.currentAudit, false);
-    setSyncStatus('saved');
+    setSyncStatus(((await ARStorage.get('ext_offline_queue')) || []).length ? 'pending' : 'saved');
   } catch(e) {
     setSyncStatus('pending');
     console.warn('[autosave] fallo:', e.message);
@@ -1179,6 +1217,7 @@ function onEmpresaSelect(val) {
       const dest = APP.destinos.find(d => d.id == val);
       if (dest) {
         APP.currentAudit.empresa   = dest.nombre;
+        const fe = document.getElementById('f_empresa'); if (fe) fe.value = dest.nombre; // si no, saveAuditData lo borraba
         APP.currentAudit.direccion = dest.domicilio || '';
         const dir = document.getElementById('f_direccion'); if (dir) dir.value = dest.domicilio || '';
       }
@@ -1204,7 +1243,16 @@ async function guardarNuevoCliente() {
     sel.value = dest.id;
     onEmpresaSelect(String(dest.id));
     showToast('✓ Cliente guardado en la base de datos');
-  } catch(e) { showToast('Error al guardar cliente: ' + e.message); }
+  } catch(e) {
+    if (!esErrorDeConexionExt(e)) { showToast('Error al guardar cliente: ' + e.message); return; }
+    // Sin señal: queda escrita en este relevamiento (id negativo = solo local).
+    const local = { id: -Date.now(), nombre, localidad, domicilio };
+    APP.destinos.push(local);
+    renderDestinosSelect();
+    document.getElementById('f_empresa_sel').value = local.id;
+    onEmpresaSelect(String(local.id));
+    showToast('✓ Cliente anotado en este relevamiento (sin señal)');
+  }
 }
 
 function cancelarNuevoCliente() {
@@ -1238,9 +1286,10 @@ function switchTab(tab) {
   window.scrollTo(0,0);
 }
 
-function initNewAudit() {
+async function initNewAudit() {
+  await resguardarActual();
   APP.currentAudit = {
-    id: 'DRAFT-'+Date.now(),
+    id: 'DRAFT-'+Date.now(), uid: nuevoUid(),
     fecha: new Date().toISOString().split('T')[0],
     hora: new Date().toTimeString().slice(0,5),
     empresa:'', sector:'', planta:'', direccion:'', gps:'',
@@ -1249,13 +1298,14 @@ function initNewAudit() {
     obs:'', plano:null, extintores:[], firma:null,
     destino_id: null, estado:'borrador'
   };
-  for (let i=1; i<=3; i++) addExtinguisherObj(i);
+  addExtinguisherObj(1);
   setTodayDate();
   const tec = document.getElementById('f_tecnico');
   if (tec) tec.value = AUTH.nombre + ' ' + AUTH.apellido;
   const sel = document.getElementById('f_empresa_sel');
   if (sel) sel.value = '';
   document.getElementById('nuevo-cliente-form').style.display = 'none';
+  ['f_gps','f_obs','f_empresa'].forEach(x=>{ const el=document.getElementById(x); if(el) el.value=''; }); // no heredar del anterior
   document.getElementById('f_sector').value = '';
   document.getElementById('f_planta').value = '';
   document.getElementById('f_direccion').value = '';
@@ -1265,7 +1315,7 @@ function initNewAudit() {
 function addExtinguisherObj(num) {
   const ext = { num, clase:'ABC', capacidad:'10', ubicacion:'', nroSerie:'', anioFab:'',
     proxServicio:'', pruebahid:'', marbete: COLORES_MARBETE.find(c=>c.digito===String(new Date().getFullYear()).slice(-1))?.valor || '', checks:{}, desvios:{}, fotoPuesto:null };
-  CHECK_ITEMS.forEach(c=>{ ext.checks[c.id]='ok'; });
+  CHECK_ITEMS.forEach(c=>{ ext.checks[c.id]=''; }); // sin revisar: nada arranca aprobado
   APP.currentAudit.extintores.push(ext);
 }
 
@@ -1309,7 +1359,8 @@ function _buildPayload(audit) {
   });
   const pctOk = total>0 ? Math.round(ok/total*100) : 0;
   return {
-    destino_id:     audit.destino_id||null,
+    uid: audit.uid, rev: audit._rev || Date.now(),
+    destino_id:     audit.destino_id > 0 ? audit.destino_id : null,
     cliente_nombre: audit.empresa||null,
     cliente_sector: audit.sector||null,
     cliente_planta: audit.planta||null,
@@ -1328,14 +1379,18 @@ function _buildPayload(audit) {
 
 // Enviar al servidor. Si isFinal=true, limpia el draft al éxito.
 async function _enviarAuditServidor(audit, isFinal=false) {
-  const payload = _buildPayload(audit);
+  if (!audit.uid) audit.uid = nuevoUid();
+  if (!audit._rev) audit._rev = Date.now();
+  const payload = await achicarFotosPayload(_buildPayload(audit));
   const result = await apiExt('/api/extintores/auditorias', {
     method: 'POST',
     body: JSON.stringify(payload)
   });
+  audit._revEnviada = payload.rev;
+  await _sacarDeCola(payload.uid, payload.rev);
   // Solo actualizar estado local DESPUÉS de confirmar que el servidor respondió OK
   if (result?.auditoria?.id) {
-    APP.currentAudit.server_id = result.auditoria.id;
+    audit.server_id = result.auditoria.id;
   }
   if (isFinal) {
     // Borrar draft local solo si el servidor confirmó la recepción
@@ -1381,10 +1436,11 @@ async function saveAuditToAPI() {
       setSyncStatus('pending');
       showToast('⚠ No se pudo guardar en el servidor — queda pendiente de sincronización');
     } else {
-      // El servidor respondió y rechazó el envío (ej: falta fichaje) — no tiene
-      // sentido encolarlo para reintentar solo, mostramos el motivo real.
+      // El servidor lo rechazó (ej: falta fichaje): se muestra el motivo, pero el
+      // relevamiento queda guardado y se reintenta (antes se podía perder).
+      await _encolarOffline({ ..._buildPayload(audit), _error: e.message });
       setSyncStatus('error');
-      showToast('⚠ ' + e.message, 'error', 6000);
+      showToast('⚠ ' + e.message + ' — El relevamiento queda guardado en la tablet.', 'error', 8000);
     }
     return null;
   }
@@ -1392,50 +1448,65 @@ async function saveAuditToAPI() {
 
 async function _encolarOffline(payload) {
   try {
-    // Evitar duplicados por _ts similar (misma auditoría ya en cola)
+    if (!payload.uid) payload.uid = nuevoUid();
     const queue = (await ARStorage.get('ext_offline_queue')) || [];
-    // Si ya hay un item con el mismo server_id o sin server_id (misma sesión), reemplazarlo
-    const idx = queue.findIndex(q => q._ts && payload._ts && Math.abs(q._ts - payload._ts) < 5000);
-    if (idx >= 0) queue[idx] = payload;
+    const idx = queue.findIndex(q => q.uid === payload.uid);
+    if (idx >= 0) queue[idx] = payload; // el mismo relevamiento: queda el más nuevo
     else queue.push(payload);
     await ARStorage.set('ext_offline_queue', queue);
   } catch(e) { console.error('[offline queue]', e); }
 }
 
-async function procesarOfflineQueue() {
+// Saca de la cola un relevamiento ya confirmado por el servidor (salvo que
+// mientras tanto haya quedado encolada una versión más nueva).
+async function _sacarDeCola(uid, rev) {
   const queue = (await ARStorage.get('ext_offline_queue')) || [];
-  if (!queue.length) { setSyncStatus('saved'); return; }
-  setSyncStatus('saving');
-  let synced = 0;
-  let rechazadas = 0;
-  const remaining = [];
-  for (const payload of queue) {
-    try {
-      await apiExt('/api/extintores/auditorias', { method:'POST', body: JSON.stringify(payload) });
-      synced++;
-    } catch(e) {
-      if (esErrorDeConexionExt(e)) {
-        remaining.push(payload); // seguimos sin señal — se reintenta más tarde
-      } else {
-        // Rechazo real del servidor (ej: ese día no fichó ingreso) — no lo
-        // dejamos reintentando para siempre, se descarta y se avisa.
-        rechazadas++;
-        console.error('[EXT offline queue] Auditoría rechazada:', e.message);
-      }
-    }
-  }
-  await ARStorage.set('ext_offline_queue', remaining);
-  if (synced > 0) {
-    showToast('☁ '+synced+' auditoría'+(synced>1?'s':'')+' sincronizada'+(synced>1?'s':''));
-    APP.auditorias = await apiExt('/api/extintores/auditorias').catch(()=>APP.auditorias);
-    renderHistorial(); renderHistorialFull();
-  }
-  if (rechazadas > 0) {
-    showToast('⚠ '+rechazadas+' auditoría'+(rechazadas>1?'s':'')+' pendiente'+(rechazadas>1?'s':'')+' no se pudo sincronizar (revisá el fichaje de ese día)', 'error', 8000);
-  }
-  setSyncStatus(remaining.length > 0 ? 'pending' : 'saved');
+  const queda = queue.filter(q => !(q.uid === uid && (q.rev || 0) <= (rev || 0)));
+  if (queda.length !== queue.length) await ARStorage.set('ext_offline_queue', queda);
 }
 
+let _procesandoCola = false;
+async function procesarOfflineQueue() {
+  if (_procesandoCola) return;
+  _procesandoCola = true;
+  try {
+    const queue = (await ARStorage.get('ext_offline_queue')) || [];
+    if (!queue.length) { setSyncStatus('saved'); return; }
+    // Los encolados con la versión anterior no tenían identidad: se les da una
+    // y se guarda ANTES de enviar, para no duplicarlos si se corta.
+    if (queue.some(q => !q.uid)) {
+      queue.forEach(q => { if (!q.uid) { q.uid = nuevoUid(); q.rev = q._ts || Date.now(); } });
+      await ARStorage.set('ext_offline_queue', queue);
+    }
+    setSyncStatus('saving');
+    let synced = 0; const errores = [];
+    for (const item of queue) {
+      try {
+        const payload = await achicarFotosPayload(item);
+        await apiExt('/api/extintores/auditorias', { method:'POST', body: JSON.stringify(payload) });
+        // Recién ahora, con el OK del servidor, sale de la cola.
+        await _sacarDeCola(item.uid, item.rev);
+        const a = APP.currentAudit;
+        if (a && a.uid === item.uid && (a._revEnviada || 0) < item.rev) a._revEnviada = item.rev;
+        synced++;
+      } catch(e) {
+        if (esErrorDeConexionExt(e)) break; // sin señal: se reintenta después
+        errores.push((item.cliente_nombre || 'Relevamiento') + ': ' + e.message);
+        console.error('[EXT offline queue]', e.message);
+      }
+    }
+    if (synced > 0) {
+      showToast('☁ '+synced+' auditoría'+(synced>1?'s':'')+' sincronizada'+(synced>1?'s':''));
+      APP.auditorias = await apiExt('/api/extintores/auditorias').catch(()=>APP.auditorias);
+      renderHistorial(); renderHistorialFull();
+    }
+    if (errores.length) {
+      showToast('⚠ Sin enviar (sigue guardado en la tablet): ' + errores.join(' · '), 'error', 9000);
+    }
+    const resta = ((await ARStorage.get('ext_offline_queue')) || []).length;
+    setSyncStatus(resta > 0 ? 'pending' : 'saved');
+  } finally { _procesandoCola = false; }
+}
 
 // Al reconectarse: sincronizar queue automáticamente
 window.addEventListener('online', async () => {
@@ -1505,12 +1576,13 @@ async function loadAuditFromAPI(id) {
   try {
     showToast('Cargando auditoría...');
     const data = await apiExt('/api/extintores/auditorias/'+id);
+    await resguardarActual();
     // Convert API format back to app format
     APP.currentAudit = {
-      id: 'REAUDIT-'+id,
-      server_id: id,
-      fecha: data.fecha || new Date().toISOString().split('T')[0],
-      hora:  data.hora  || new Date().toTimeString().slice(0,5),
+      // Reauditar = relevamiento NUEVO, con fecha de hoy, a partir del anterior.
+      id: 'REAUDIT-'+id, uid: nuevoUid(),
+      fecha: new Date().toISOString().split('T')[0],
+      hora:  new Date().toTimeString().slice(0,5),
       empresa:   data.cliente_nombre  || '',
       sector:    data.cliente_sector  || '',
       planta:    data.cliente_planta  || '',
@@ -1539,9 +1611,9 @@ async function loadAuditFromAPI(id) {
         fotoPuesto:   item.foto_puesto || null,
       })),
     };
-    // Reset checks to 'ok' for re-audit (user must re-evaluate)
+    // Todo vuelve a "sin revisar": hay que controlarlo de nuevo
     APP.currentAudit.extintores.forEach(ext=>{
-      CHECK_ITEMS.forEach(c=>{ if(!ext.checks[c.id]) ext.checks[c.id]='ok'; });
+      ext.checks = {}; CHECK_ITEMS.forEach(c=>{ ext.checks[c.id]=''; });
       ext.desvios = {}; // clear old desvíos for fresh evaluation
     });
     ['empresa','sector','planta','direccion','gps','obs'].forEach(f=>{
@@ -1550,6 +1622,7 @@ async function loadAuditFromAPI(id) {
     const tec = document.getElementById('f_tecnico'); if(tec) tec.value = APP.currentAudit.tecnico;
     const sel = document.getElementById('f_empresa_sel');
     if (sel && APP.currentAudit.destino_id) sel.value = APP.currentAudit.destino_id;
+    setTodayDate();
     restoreLogoAuditada();
     showScreen('audit'); switchTab('datos'); renderExtList();
     showToast('✓ Auditoría cargada para reauditar');
@@ -1653,6 +1726,11 @@ async function generateReport() {
   saveAuditData();
   if (!APP.currentAudit || !APP.currentAudit.extintores.length) {
     showToast('Agregá al menos un extintor antes de generar el informe'); return;
+  }
+  const incompletos = APP.currentAudit.extintores.filter(e=>sinRevisar(e)>0).map(e=>'N° '+e.num);
+  if (incompletos.length) {
+    switchTab('extintores');
+    showToast('⚠ Faltan puntos sin revisar en: ' + incompletos.join(', ')); return;
   }
   // Save to API first
   showToast('Guardando auditoría...');
@@ -1833,6 +1911,7 @@ function renderExtList() {
   container.innerHTML='';
   APP.currentAudit.extintores.forEach((ext,idx)=>{
     const nokCount=CHECK_ITEMS.filter(c=>ext.checks[c.id]==='nok').length;
+    const pend=sinRevisar(ext);
     const expWarn=checkExpiry(ext);
     container.innerHTML+=`<div class="ext-row" id="extRow${idx}">
       <div class="ext-header" onclick="toggleExt(${idx})">
@@ -1844,7 +1923,7 @@ function renderExtList() {
           <div><div class="ext-info">${ext.clase||'Sin clase'} — ${ext.capacidad||'?'} kg</div><div class="ext-sub">${ext.ubicacion||'Sin ubicación'}</div></div>
         </div>
         <div style="display:flex;align-items:center;gap:8px;">
-          ${nokCount>0?`<span class="badge badge-nok">${nokCount} desvío${nokCount>1?'s':''}</span>`:`<span class="badge badge-ok">OK</span>`}
+          ${nokCount>0?`<span class="badge badge-nok">${nokCount} desvío${nokCount>1?'s':''}</span>`:pend>0?'':`<span class="badge badge-ok">OK</span>`}${pend>0?`<span class="badge" style="background:#fff3cd;color:#7a5200">${pend} sin revisar</span>`:''}
           ${expWarn?'<span style="font-size:16px;">⚠️</span>':''}<span style="font-size:18px;color:var(--gray-300);">▼</span>
         </div>
       </div>
@@ -1853,6 +1932,13 @@ function renderExtList() {
   });
 }
 
+const sinRevisar = ext => CHECK_ITEMS.filter(c=>!ext.checks[c.id]).length;
+function marcarPendientesOk(idx) {
+  const ext = APP.currentAudit.extintores[idx];
+  CHECK_ITEMS.forEach(c=>{ if(!ext.checks[c.id]) ext.checks[c.id]='ok'; });
+  saveAuditData(); renderExtList();
+  const b=document.getElementById('extBody'+idx); if(b) b.classList.add('open');
+}
 function renderExtBody(ext,idx) {
   const expWarn=checkExpiry(ext);
   let h=`<div class="field" style="margin-bottom:10px;">
@@ -1897,7 +1983,7 @@ function renderExtBody(ext,idx) {
   h+=`<input type="file" id="extPhotoInput${idx}" accept="image/*" capture="environment" style="display:none" onchange="addExtPhoto(${idx},this)"></div>`;
   h+=`<div style="font-size:12px;font-weight:700;color:var(--gray-500);text-transform:uppercase;letter-spacing:0.5px;margin:10px 0 6px;">Ítems de control — IRAM 3517-2 / Decreto 351/79</div>`;
   CHECK_ITEMS.forEach(item=>{
-    const val=ext.checks[item.id]||'ok';
+    const val=ext.checks[item.id]||'';
     const hasdev=ext.desvios[item.id]&&ext.desvios[item.id].selected&&ext.desvios[item.id].selected.length>0;
     h+=`<div class="check-item"><div class="check-label">${item.label}${hasdev?' <span style="color:var(--red);font-size:11px;">(desvío cargado)</span>':''}</div>
     <div class="check-selector">
@@ -1906,11 +1992,59 @@ function renderExtBody(ext,idx) {
       <button class="check-btn${val==='na'?' na':''}" onclick="setCheck(${idx},'${item.id}','na')" title="No aplica">—</button>
     </div></div>`;
   });
+  if(sinRevisar(ext)) h+=`<button class="btn btn-secondary btn-sm" style="width:100%;margin-top:10px;" onclick="marcarPendientesOk(${idx})">✓ Los ${sinRevisar(ext)} sin revisar están conformes</button>`;
   h+=`<button class="btn btn-outline-red btn-sm" style="width:100%;margin-top:10px;" onclick="removeExt(${idx})">🗑 Eliminar extintor</button>`;
   return h;
 }
 
-function addExtPhoto(idx,input){ if(!input.files[0])return; const r=new FileReader(); r.onload=e=>{ APP.currentAudit.extintores[idx].fotoPuesto=e.target.result; saveAuditData(); const body=document.getElementById('extBody'+idx); if(body){body.innerHTML=renderExtBody(APP.currentAudit.extintores[idx],idx);body.classList.add('open');} showToast('✓ Foto guardada'); }; r.readAsDataURL(input.files[0]); input.value=''; }
+function achicarImagen(src, lado=1280, calidad=0.72) {
+  return new Promise(res => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const k = Math.min(1, lado / Math.max(img.width, img.height));
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(img.width*k)); c.height = Math.max(1, Math.round(img.height*k));
+        const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0,0,c.width,c.height);
+        x.drawImage(img,0,0,c.width,c.height);
+        const out = c.toDataURL('image/jpeg', calidad);
+        res(out.length < src.length ? out : src);
+      } catch { res(src); }
+    };
+    img.onerror = () => res(src);
+    img.src = src;
+  });
+}
+function leerFoto(file) {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = e => achicarImagen(e.target.result).then(res);
+    r.onerror = () => rej(new Error('No se pudo leer la foto'));
+    r.readAsDataURL(file);
+  });
+}
+// Fotos guardadas con la versión anterior (a tamaño completo): se achican antes de enviar.
+const _esFotoGrande = v => typeof v === 'string' && v.startsWith('data:image') && v.length > 900000;
+async function achicarFotosPayload(p) {
+  const copia = { ...p, extintores: [] };
+  if (_esFotoGrande(copia.plano_img)) copia.plano_img = await achicarImagen(copia.plano_img, 1800);
+  if (_esFotoGrande(copia.cliente_logo)) copia.cliente_logo = await achicarImagen(copia.cliente_logo, 800);
+  for (const e of (p.extintores||[])) {
+    const x = { ...e, desvios: { ...(e.desvios||{}) } };
+    if (_esFotoGrande(x.fotoPuesto)) x.fotoPuesto = await achicarImagen(x.fotoPuesto);
+    for (const k of Object.keys(x.desvios)) {
+      const d = x.desvios[k];
+      if (d && d.photos && d.photos.some(_esFotoGrande)) {
+        const fotos = []; for (const f of d.photos) fotos.push(_esFotoGrande(f) ? await achicarImagen(f) : f);
+        x.desvios[k] = { ...d, photos: fotos };
+      }
+    }
+    copia.extintores.push(x);
+  }
+  return copia;
+}
+
+async function addExtPhoto(idx,input){ const f=input.files[0]; if(!f)return; const ext=APP.currentAudit.extintores[idx]; input.value=''; let foto; try{ foto=await leerFoto(f); }catch(e){ showToast('⚠ '+e.message); return; } { ext.fotoPuesto=foto; saveAuditData(); const body=document.getElementById('extBody'+idx); if(body){body.innerHTML=renderExtBody(APP.currentAudit.extintores[idx],idx);body.classList.add('open');} showToast('✓ Foto guardada'); } }
 function removeExtPhoto(idx){ APP.currentAudit.extintores[idx].fotoPuesto=null; saveAuditData(); const body=document.getElementById('extBody'+idx); if(body){body.innerHTML=renderExtBody(APP.currentAudit.extintores[idx],idx);body.classList.add('open');} showToast('Foto eliminada'); }
 function toggleExt(idx){ document.getElementById('extBody'+idx).classList.toggle('open'); }
 function updateExt(idx,field,val){ if(APP.currentAudit){ APP.currentAudit.extintores[idx][field]=val; saveAuditData(); } }
@@ -1938,7 +2072,7 @@ function openDevModal(extIdx,itemId){
 }
 function closeDevModal(){ document.getElementById('devModal').classList.remove('open'); currentDevItem=null; }
 function saveDeviation(){ if(!currentDevItem)return; const{extIdx,itemId}=currentDevItem; APP.currentAudit.extintores[extIdx].desvios[itemId]={selected:[...currentDevSelectedOpts],desc:document.getElementById('devDesc').value,photos:[...currentDevPhotos]}; saveAuditData(); closeDevModal(); renderExtList(); const b=document.getElementById('extBody'+extIdx); if(b)b.classList.add('open'); showToast('Desvío guardado'); }
-function addPhoto(input){ if(!input.files[0])return; if(currentDevPhotos.length>=3){showToast('Máximo 3 fotos');return;} const r=new FileReader(); r.onload=e=>{currentDevPhotos.push(e.target.result);renderDevPhotos();}; r.readAsDataURL(input.files[0]); input.value=''; }
+function addPhoto(input){ if(!input.files[0])return; if(currentDevPhotos.length>=3){showToast('Máximo 3 fotos');return;} const f=input.files[0]; const lista=currentDevPhotos; input.value=''; leerFoto(f).then(foto=>{lista.push(foto);renderDevPhotos();}).catch(e=>showToast('⚠ '+e.message)); }
 function renderDevPhotos(){ const strip=document.getElementById('devPhotos'); strip.innerHTML=''; currentDevPhotos.forEach((p,i)=>{strip.innerHTML+=`<img src="${p}" class="photo-thumb" onclick="removePhoto(${i})" title="Tocar para eliminar">`;}); if(currentDevPhotos.length<3){strip.innerHTML+='<div class="photo-add" onclick="document.getElementById(\'photoInput\').click()"><div class="photo-add-icon">📷</div><span>Foto '+(currentDevPhotos.length+1)+'/3</span></div>';} }
 function removePhoto(i){ currentDevPhotos.splice(i,1); renderDevPhotos(); }
 

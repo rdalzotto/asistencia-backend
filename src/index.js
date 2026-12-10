@@ -18,6 +18,9 @@ app.use(cors({
 // El PDF final de una constancia (copia legal, 26/11/2026) puede pesar más:
 // solo esa ruta acepta hasta 40 MB. El resto sigue en 10 MB.
 app.use(/^\/api\/constancias\/\d+\/pdf$/, express.json({ limit: '40mb' }));
+// Un relevamiento de extintores lleva muchas fotos (10/12/2026): antes, al pasar
+// los 10 MB, el servidor lo rechazaba entero.
+app.use('/api/extintores/auditorias', express.json({ limit: '80mb' }));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
 

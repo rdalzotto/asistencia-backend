@@ -18,6 +18,22 @@ const DEFAULT_CHECKLIST = [
   { clave:'estado_cilindro',etiqueta:'Estado cilindro',                     orden:12 },
 ];
 
+// ── Identidad de cada relevamiento (10/12/2026) ─────────────────────────────
+// La app manda un `uid` propio de cada relevamiento y `rev` (momento del último
+// cambio). Con eso, guardar otra vez el mismo lo ACTUALIZA: antes el
+// autoguardado creaba uno nuevo cada 30 segundos.
+let _columnas = null;
+function asegurarColumnas() {
+  if (!_columnas) {
+    _columnas = (async () => {
+      await db.query('ALTER TABLE public.auditorias_extintores ADD COLUMN IF NOT EXISTS uid TEXT');
+      await db.query('ALTER TABLE public.auditorias_extintores ADD COLUMN IF NOT EXISTS rev BIGINT');
+      await db.query('CREATE UNIQUE INDEX IF NOT EXISTS auditorias_extintores_uid ON public.auditorias_extintores (empleador_id, uid)');
+    })().catch((e) => { _columnas = null; throw e; });
+  }
+  return _columnas;
+}
+
 // ─── GET /api/extintores/checklist-items ─────────────────────────────────────
 router.get('/checklist-items', auth, async (req, res) => {
   try {
@@ -150,24 +166,61 @@ router.post('/auditorias', auth, async (req, res) => {
     extintores=[]
   } = req.body;
 
-  const client = await db.connect();
+  const uid = /^[0-9a-f-]{36}$/i.test(String(req.body.uid || '')) ? String(req.body.uid).toLowerCase() : null;
+  const rev = Number.isSafeInteger(Number(req.body.rev)) ? Number(req.body.rev) : 0;
+
+  let client;
   try {
+    await asegurarColumnas();
+    client = await db.connect();
     await client.query('BEGIN');
-    const { rows:[audit] } = await client.query(
-      `INSERT INTO public.auditorias_extintores
-         (empleador_id,empleado_id,destino_id,cliente_nombre,cliente_sector,cliente_planta,
-          cliente_direccion,cliente_logo,fecha,hora,gps,observaciones,plano_img,
-          firma_tecnico,total_extintores,ok_count,nok_count,warn_count,resultado_pct)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
-       RETURNING *`,
-      [
-        req.user.empleadorId, req.user.empleadoId,
-        destino_id||null, cliente_nombre||null, cliente_sector||null, cliente_planta||null,
-        cliente_direccion||null, cliente_logo||null,
-        fecha||null, hora||null, gps||null, observaciones||null, plano_img||null,
-        firma_tecnico||null, total_extintores, ok_count, nok_count, warn_count, resultado_pct
-      ]
-    );
+    const valores = [
+      destino_id||null, cliente_nombre||null, cliente_sector||null, cliente_planta||null,
+      cliente_direccion||null, cliente_logo||null,
+      fecha||null, hora||null, gps||null, observaciones||null, plano_img||null,
+      firma_tecnico||null, total_extintores, ok_count, nok_count, warn_count, resultado_pct
+    ];
+    let existente = null;
+    if (uid) {
+      // Un envío por vez de cada relevamiento (autoguardado y cola pueden coincidir).
+      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [uid]);
+      const r = await client.query(
+        'SELECT * FROM public.auditorias_extintores WHERE empleador_id=$1 AND uid=$2', [req.user.empleadorId, uid]);
+      existente = r.rows[0] || null;
+    }
+    let audit;
+    if (existente) {
+      if (req.user.rol !== 'admin' && existente.empleado_id !== req.user.empleadoId) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ error: 'Este relevamiento es de otro técnico.' });
+      }
+      // Una copia más vieja (de la cola) no pisa a la más nueva.
+      if (Number(existente.rev || 0) > rev) {
+        await client.query('COMMIT');
+        return res.json({ ok: true, auditoria: existente, anterior: true });
+      }
+      const r = await client.query(
+        `UPDATE public.auditorias_extintores SET
+           destino_id=$1,cliente_nombre=$2,cliente_sector=$3,cliente_planta=$4,cliente_direccion=$5,
+           cliente_logo=$6,fecha=$7,hora=$8,gps=$9,observaciones=$10,plano_img=$11,firma_tecnico=$12,
+           total_extintores=$13,ok_count=$14,nok_count=$15,warn_count=$16,resultado_pct=$17,
+           rev=$18, actualizado_en=NOW()
+         WHERE id=$19 RETURNING *`,
+        [...valores, rev, existente.id]);
+      audit = r.rows[0];
+      await client.query('DELETE FROM public.auditoria_ext_items WHERE auditoria_id=$1', [audit.id]);
+    } else {
+      const r = await client.query(
+        `INSERT INTO public.auditorias_extintores
+           (destino_id,cliente_nombre,cliente_sector,cliente_planta,
+            cliente_direccion,cliente_logo,fecha,hora,gps,observaciones,plano_img,
+            firma_tecnico,total_extintores,ok_count,nok_count,warn_count,resultado_pct,
+            empleador_id,empleado_id,uid,rev)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+         RETURNING *`,
+        [...valores, req.user.empleadorId, req.user.empleadoId, uid, rev]);
+      audit = r.rows[0];
+    }
     for (const ext of extintores) {
       await client.query(
         `INSERT INTO public.auditoria_ext_items
@@ -188,10 +241,10 @@ router.post('/auditorias', auth, async (req, res) => {
     await client.query('COMMIT');
     res.json({ ok: true, auditoria: audit });
   } catch (err) {
-    await client.query('ROLLBACK');
+    if (client) await client.query('ROLLBACK').catch(() => {});
     console.error('[EXT] auditorias POST:', err.message);
     res.status(500).json({ error: err.message });
-  } finally { client.release(); }
+  } finally { if (client) client.release(); }
 });
 
 // ─── PATCH /api/extintores/auditorias/:id (compartir) ────────────────────────
