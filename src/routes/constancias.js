@@ -21,6 +21,11 @@ for (const sql of [
   'ALTER TABLE public.constancia_desvios ADD COLUMN IF NOT EXISTS peligro_ref TEXT',
   // Capacitación del Sistema de Gestión creada con la foto de la planilla de asistencia.
   'ALTER TABLE public.constancias ADD COLUMN IF NOT EXISTS capacitacion JSONB',
+  // Eliminar una constancia (15/12/2026): se archiva, no se borra la fila. Así el
+  // número VIS no se repite, queda quién la eliminó y se puede recuperar.
+  'ALTER TABLE public.constancias ADD COLUMN IF NOT EXISTS eliminada_en TIMESTAMPTZ',
+  'ALTER TABLE public.constancias ADD COLUMN IF NOT EXISTS eliminada_por INTEGER',
+  'ALTER TABLE public.constancias ADD COLUMN IF NOT EXISTS eliminada_motivo TEXT',
 ]) db.query(sql).catch((e) => console.error('[CONST] no se pudo asegurar la valoración del desvío:', e.message));
 function riesgoDesvio(d) {
   const r = Riesgo5x5.evaluar(d.probabilidad, d.severidad_valor);
@@ -225,10 +230,53 @@ router.post('/responsables-destino', auth, async (req, res) => {
   }
 });
 
+// ── ELIMINAR UNA CONSTANCIA (solo administrador, 15/12/2026) ─────────────────
+// Para pruebas o constancias cargadas por error. body: { motivo } (obligatorio
+// si ya fue enviada, porque el cliente puede tener el PDF).
+router.delete('/:id', auth, soloAdmin, async (req, res) => {
+  if (!/^\d{1,9}$/.test(req.params.id)) return res.status(400).json({ error: 'Constancia inválida' });
+  const motivo = String(req.body?.motivo || '').trim().slice(0, 300);
+  try {
+    const { rows: [c] } = await db.query(
+      'SELECT id, numero_informe, estado, eliminada_en FROM public.constancias WHERE id = $1 AND empleador_id = $2',
+      [req.params.id, req.user.empleadorId]);
+    if (!c) return res.status(404).json({ error: 'No encontrada' });
+    if (c.eliminada_en) return res.json({ ok: true, numero_informe: c.numero_informe });
+    if (c.estado === 'enviada' && !motivo) return res.status(400).json({ error: 'Esta constancia ya fue enviada: escribí el motivo para eliminarla' });
+    await db.query(
+      `UPDATE public.constancias SET eliminada_en = NOW(), eliminada_por = $3, eliminada_motivo = $4
+        WHERE id = $1 AND empleador_id = $2 AND eliminada_en IS NULL`,
+      [c.id, req.user.empleadorId, req.user.id || null, motivo || null]);
+    res.json({ ok: true, numero_informe: c.numero_informe });
+  } catch (err) {
+    console.error('[CONST] delete error:', err.message);
+    res.status(500).json({ error: 'No se pudo eliminar la constancia' });
+  }
+});
+
+// Una constancia eliminada no se abre ni se vuelve a guardar (por ejemplo, desde
+// la cola sin señal de otra tablet). 410: la app descarta lo que tenía pendiente.
+router.use((req, res, next) => {
+  const m = /^\/(\d{1,9})(\/|$)/.exec(req.path);
+  if (!m) return next();
+  auth(req, res, async () => {
+    try {
+      const { rows: [c] } = await db.query(
+        'SELECT 1 FROM public.constancias WHERE id = $1 AND empleador_id = $2 AND eliminada_en IS NOT NULL',
+        [m[1], req.user.empleadorId]);
+      if (c) return res.status(410).json({ error: 'Esta constancia fue eliminada por el administrador' });
+      next();
+    } catch (err) {
+      console.error('[CONST] control de eliminada:', err.message);
+      res.status(500).json({ error: 'Error interno' });
+    }
+  });
+});
+
 router.get('/', auth, async (req, res) => {
   const { visita_id, estado } = req.query;
   const params = [req.user.empleadorId];
-  let where = 'WHERE c.empleador_id = $1';
+  let where = 'WHERE c.empleador_id = $1 AND c.eliminada_en IS NULL';
   if (req.user.rol === 'empleado') { params.push(req.user.empleadoId); where += ` AND c.empleado_id = $${params.length}`; }
   if (visita_id) { params.push(visita_id); where += ` AND c.visita_id = $${params.length}`; }
   if (estado) { params.push(estado); where += ` AND c.estado = $${params.length}`; }
@@ -290,7 +338,7 @@ router.post('/', auth, async (req, res) => {
   const empleadoId = req.user.empleadoId || null;
   try {
     if (visita_id) {
-      const { rows: exist } = await db.query(`SELECT id FROM public.constancias WHERE visita_id = $1 AND empleador_id = $2 ORDER BY creado_en DESC LIMIT 1`, [visita_id, req.user.empleadorId]);
+      const { rows: exist } = await db.query(`SELECT id FROM public.constancias WHERE visita_id = $1 AND empleador_id = $2 AND eliminada_en IS NULL ORDER BY creado_en DESC LIMIT 1`, [visita_id, req.user.empleadorId]);
       if (exist.length) return res.json({ ok: true, constancia: exist[0], existente: true });
       // Verificar ventana de 24hs para técnicos (admin siempre puede)
       if (req.user.rol !== 'admin') {

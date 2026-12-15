@@ -526,6 +526,7 @@ body{font-family:var(--font);background:var(--bg);color:var(--text);min-height:1
       <div style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap">
         <button class="btn btn-primary" onclick="abrirModalNuevaVisita()">+ Programar visita</button>
         <button class="btn btn-secondary" onclick="abrirConstanciaEspontanea()" style="background:rgba(0,212,255,0.12);border-color:rgba(0,212,255,0.3);color:var(--accent)">📋 Constancia espontánea</button>
+        <button class="btn btn-secondary" onclick="abrirListaConstancias()">🗂 Ver constancias</button>
       </div>
       <div id="vis-admin-vista-lista">
         <div class="card" id="card-resumen-visitas">
@@ -6887,6 +6888,7 @@ let EXIT_LOGO_ACTUAL = EXIT_LOGO_DEFAULT; // se sobreescribe con logo del servid
           <span id="const-header-estado" style="font-size:10px;padding:1px 7px;border-radius:8px;font-weight:600"></span>
         </div>
       </div>
+      <button id="const-btn-eliminar" onclick="eliminarConstanciaAbierta()" aria-label="Eliminar la constancia" title="Eliminar" style="display:none;background:rgba(255,82,82,0.12);border:1px solid rgba(255,82,82,0.35);color:var(--red);border-radius:8px;padding:6px 10px;font-size:12px;font-weight:600;cursor:pointer">🗑 Eliminar</button>
       <button onclick="guardarConstanciaActual(true)" style="background:rgba(0,212,255,0.15);border:1px solid rgba(0,212,255,0.3);color:var(--accent);border-radius:8px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer">💾 Guardar</button>
     </div>
     <!-- Pasos -->
@@ -7182,6 +7184,7 @@ async function abrirConstancia(visitaId, visitaDatos) {
   document.getElementById('nav-admin')?.style.setProperty('display','none','important');
   document.getElementById('modal-constancia').style.display = 'flex';
   document.getElementById('modal-constancia').classList.add('active');
+  document.getElementById('const-btn-eliminar').style.display = STATE.rol === 'admin' ? '' : 'none';
 
   CONST_STATE = {constanciaId:null,visitaId,pasoActual:0,datos:{},selecciones:{tipo_visita:[],frente_trabajo:[],actividad:[],normativa:[]},personal:[],equipos:[],acciones:{verificaciones:'',indicaciones:'',charla:'',documentacion:''},desvios:[],firmas:{},itemsMenu:{},offline:false,pendienteSync:false};
   CONST_STATE.offline = !navigator.onLine;
@@ -7310,6 +7313,117 @@ function cerrarConstancia() {
   document.getElementById('nav-admin')?.style.removeProperty('display');
   // Quitar la marca de historial que puso abrirConstancia (ver "atrás" del teléfono).
   if (history.state && history.state.pantalla === 'constancia') history.back();
+}
+
+// ── ELIMINAR CONSTANCIAS (administrador, 15/12/2026) ────────────────────────
+// Para pruebas o constancias cargadas por error. El servidor la archiva (no
+// repite el número) y acá se descarta todo lo que hubiera pendiente de enviar.
+const _constanciasEliminadas = new Set(); // ids eliminados en esta sesión
+async function descartarPendientesConstancia(id, origenPlanilla) {
+  const exactas = ['constancia_pendiente_' + id, 'constancia_pendiente_sync_' + id, 'constancia_envio_pendiente_' + id];
+  if (origenPlanilla) exactas.push('planilla_cap_pendiente_' + origenPlanilla);
+  for (const k of exactas) await ARStorage.del(k);
+  for (const pre of ['constancia_firma_pendiente_' + id + '_', 'constancia_pdf_pendiente_' + id + '_'])
+    for (const k of await ARStorage.keys(pre)) await ARStorage.del(k);
+}
+
+// c: { id, numero, lugar, estado, capacitacion }. Devuelve true si se eliminó.
+function confirmarEliminarConstancia(c) {
+  return new Promise((listo) => {
+    document.getElementById('confirmar-eliminar-constancia')?.remove();
+    const enviada = c.estado === 'enviada', cap = c.capacitacion;
+    const d = document.createElement('div');
+    d.id = 'confirmar-eliminar-constancia';
+    d.style.cssText = 'position:fixed;inset:0;z-index:600;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:16px';
+    d.innerHTML = `<div style="background:var(--bg2);border:1px solid var(--red);border-radius:14px;padding:20px;max-width:400px;width:100%">
+      <div style="font-size:16px;font-weight:700;margin-bottom:8px">¿Eliminar la constancia ${escHtml(c.numero || 'sin número')}?</div>
+      <div style="font-size:14px;color:var(--text2);margin-bottom:12px">${escHtml(c.lugar || 'Sin establecimiento')}</div>
+      ${enviada ? '<div style="font-size:13px;color:var(--orange);margin-bottom:12px">⚠ Ya fue enviada: el cliente puede tener el PDF, y la copia en su carpeta del Sistema de Gestión no se borra.</div>' : ''}
+      ${cap?.numero ? `<div style="font-size:13px;color:var(--orange);margin-bottom:12px">⚠ La capacitación CAP-${String(cap.numero).padStart(4, '0')} que se creó con la planilla sigue en el Sistema de Gestión.</div>` : ''}
+      <div class="form-group"><label>Motivo ${enviada ? '*' : '(opcional)'}</label><input type="text" id="eliminar-constancia-motivo" maxlength="300" placeholder="Ej: era una prueba"></div>
+      <div style="display:flex;gap:8px"><button class="btn btn-secondary" id="eliminar-constancia-no" style="flex:1">Cancelar</button>
+      <button class="btn btn-danger" id="eliminar-constancia-si" style="flex:1">🗑 Eliminar</button></div></div>`;
+    document.body.appendChild(d);
+    document.getElementById('eliminar-constancia-no').onclick = () => { d.remove(); listo(false); };
+    const si = document.getElementById('eliminar-constancia-si');
+    si.onclick = async () => {
+      const motivo = document.getElementById('eliminar-constancia-motivo').value.trim();
+      if (enviada && !motivo) return toast('Escribí el motivo', 'error');
+      si.disabled = true;
+      try {
+        // La que se hizo sin señal y todavía no subió existe solo en esta tablet.
+        if (!String(c.id).startsWith('offline_')) await api('/constancias/' + c.id, { method: 'DELETE', body: JSON.stringify({ motivo }) });
+        _constanciasEliminadas.add(String(c.id));
+        await descartarPendientesConstancia(c.id, cap?.numero ? null : cap?.origen_id);
+        d.remove();
+        toast('Constancia eliminada', 'success');
+        listo(true);
+      } catch (e) {
+        si.disabled = false;
+        toast(esErrorDeConexion(e) ? 'Para eliminarla hace falta señal' : (e.message || 'No se pudo eliminar'), 'error', 5000);
+      }
+    };
+  });
+}
+
+async function eliminarConstanciaAbierta() {
+  const id = CONST_STATE.constanciaId;
+  if (!id) return;
+  detenerConstanciaAutosave();
+  const ok = await confirmarEliminarConstancia({ id, numero: document.getElementById('const-header-numero').textContent,
+    lugar: CONST_STATE.datos?.establecimiento_sector, estado: CONST_STATE.estadoConstancia, capacitacion: CONST_STATE.datos?.capacitacion });
+  if (!ok) { if (constanciaAbierta()) iniciarConstanciaAutosave(); return; }
+  CONST_STATE.constanciaId = null; // que ningún guardado en curso la vuelva a escribir
+  cerrarConstancia();
+  cargarVisitasAdmin();
+}
+
+// Lista de constancias para el administrador. Las espontáneas no cuelgan de
+// ninguna visita, así que antes no había dónde verlas después de cerrarlas.
+let _listaConstancias = [];
+async function abrirListaConstancias() {
+  document.getElementById('modal-lista-constancias')?.remove();
+  const d = document.createElement('div');
+  d.id = 'modal-lista-constancias';
+  d.style.cssText = 'position:fixed;inset:0;z-index:390;background:rgba(0,0,0,.7);display:flex;align-items:center;justify-content:center;padding:16px';
+  d.innerHTML = `<div style="background:var(--bg2);border-radius:16px;padding:20px;width:100%;max-width:560px;max-height:90vh;display:flex;flex-direction:column">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px"><div style="font-size:16px;font-weight:700">🗂 Constancias de visita</div>
+    <button class="btn btn-secondary btn-sm" onclick="document.getElementById('modal-lista-constancias').remove()">Cerrar</button></div>
+    <input type="text" id="lista-constancias-buscar" placeholder="Buscar por número, establecimiento o técnico..." oninput="pintarListaConstancias()" style="width:100%;box-sizing:border-box;margin-bottom:12px">
+    <div id="lista-constancias" style="overflow-y:auto;flex:1">Cargando…</div></div>`;
+  document.body.appendChild(d);
+  try { _listaConstancias = await api('/constancias'); pintarListaConstancias(); }
+  catch (e) { const l = document.getElementById('lista-constancias'); if (l) l.textContent = esErrorDeConexion(e) ? 'Sin señal: la lista necesita conexión.' : (e.message || 'No se pudo cargar'); }
+}
+function pintarListaConstancias() {
+  const cont = document.getElementById('lista-constancias');
+  if (!cont) return;
+  const q = (document.getElementById('lista-constancias-buscar')?.value || '').trim().toLowerCase();
+  const lugar = c => c.establecimiento_sector || c.cliente_nombre || 'Sin establecimiento';
+  const filas = _listaConstancias.filter(c => !q || [c.numero_informe, lugar(c), c.nombre, c.apellido].join(' ').toLowerCase().includes(q));
+  const estados = { borrador: 'Borrador', completada: 'Completada', enviada: 'Enviada' };
+  cont.innerHTML = filas.slice(0, 100).map(c => `<div style="border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:8px">
+    <div style="display:flex;justify-content:space-between;gap:8px;font-size:13px;font-weight:600"><span>${escHtml(c.numero_informe)} · ${new Date(c.creado_en).toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })}</span><span style="font-size:11px;color:var(--text2)">${escHtml(estados[c.estado] || c.estado)}${c.visita_id ? '' : ' · Espontánea'}</span></div>
+    <div style="font-size:13px;margin:4px 0">${escHtml(lugar(c))}</div>
+    <div style="font-size:12px;color:var(--text2);margin-bottom:8px">👤 ${escHtml((c.nombre || '') + ' ' + (c.apellido || ''))}</div>
+    <div style="display:flex;gap:8px"><button class="btn btn-secondary btn-sm" onclick="abrirConstanciaDeLista(${Number(c.id)})">Abrir</button>
+    <button class="btn btn-danger btn-sm" onclick="eliminarConstanciaDeLista(${Number(c.id)})">🗑 Eliminar</button></div></div>`).join('')
+    || '<p style="color:var(--text3);text-align:center;padding:16px">No hay constancias</p>';
+  if (filas.length > 100) cont.insertAdjacentHTML('beforeend', '<p style="color:var(--text3);font-size:12px;text-align:center">Se muestran las últimas 100. Usá el buscador para ver las demás.</p>');
+}
+async function abrirConstanciaDeLista(id) {
+  const c = _listaConstancias.find(x => x.id === id);
+  if (!c) return;
+  document.getElementById('modal-lista-constancias')?.remove();
+  await abrirConstancia(c.visita_id || null, { espontanea: !c.visita_id, constanciaId: c.id, numeroInforme: c.numero_informe });
+}
+async function eliminarConstanciaDeLista(id) {
+  const c = _listaConstancias.find(x => x.id === id);
+  if (!c) return;
+  if (await confirmarEliminarConstancia({ id: c.id, numero: c.numero_informe, lugar: c.establecimiento_sector || c.cliente_nombre, estado: c.estado, capacitacion: c.capacitacion })) {
+    _listaConstancias = _listaConstancias.filter(x => x.id !== id);
+    pintarListaConstancias();
+  }
 }
 
 const constanciaAbierta = () => document.getElementById('modal-constancia')?.classList.contains('active');
@@ -8313,7 +8427,7 @@ async function subirFotoDesvio(idx,nro,input) {
 async function guardarConstanciaActual(mostrarToast=false) {
   guardarDatosPasoActual();
   const id=CONST_STATE.constanciaId;
-  if (!id) return;
+  if (!id || _constanciasEliminadas.has(String(id))) return;
   // Sin conexión desde el inicio — solo almacenamiento local
   if (String(id).startsWith('offline_')) {
     await ARStorage.set('constancia_pendiente_'+id, {...CONST_STATE, _tipo:'offline'});
@@ -8329,7 +8443,13 @@ async function guardarConstanciaActual(mostrarToast=false) {
     // Limpiar respaldo local si existía
     await ARStorage.del('constancia_pendiente_sync_'+id);
     if (mostrarToast) toast('Guardado ✓','success',1500);
-  } catch {
+  } catch (e) {
+    // Eliminada por el administrador (o recién, desde acá): no queda en la cola.
+    if (e?.status === 410 || _constanciasEliminadas.has(String(id))) {
+      await descartarPendientesConstancia(id);
+      if (mostrarToast) toast('Esta constancia fue eliminada por el administrador', 'error', 5000);
+      return;
+    }
     // Guardar localmente como respaldo — se sincroniza al reconectarse
     await ARStorage.set('constancia_pendiente_sync_'+id, {
       constanciaId: id, visitaId: CONST_STATE.visitaId,
@@ -8878,6 +8998,7 @@ async function sincronizarPdfsConstancias() {
       await ARStorage.del(clave);
     } catch (e) {
       if (esErrorDeConexion(e)) return;
+      if (e.status === 410) { await ARStorage.del(clave); continue; }
       console.warn('[constancia] PDF final no aceptado:', e.message);
     }
   }
@@ -8981,6 +9102,7 @@ async function enviarConstanciasProgramadas() {
         toast('Constancia ' + numero + ' enviada a ' + p.destinatarios.join(', ') + ' ✓', 'success', 8000);
       } catch (e) {
         if (esErrorDeConexion(e)) return;
+        if (e.status === 410) { await ARStorage.del(clave); continue; } // eliminada
         p.intentos = (p.intentos || 0) + 1;
         await ARStorage.set(clave, p).catch(() => {});
         console.error('[envío programado]', clave, e);
@@ -9227,7 +9349,7 @@ async function sincronizarConstanciasPendientes() {
         // real — si no, el próximo guardado la volvería a crear duplicada.
         if (typeof CONST_STATE !== 'undefined' && CONST_STATE.constanciaId === st.constanciaId) CONST_STATE.constanciaId = id;
         ok++;
-      } catch(e) { if (esErrorDeConexion(e)) return; fallidas++; console.error('[sync constancia offline]', key, e); }
+      } catch(e) { if (esErrorDeConexion(e)) return; if (e.status === 410) { await ARStorage.del(key); continue; } fallidas++; console.error('[sync constancia offline]', key, e); }
     }
     for (const key of await ARStorage.keys('constancia_pendiente_sync_')) {
       try {
@@ -9236,7 +9358,7 @@ async function sincronizarConstanciasPendientes() {
         await enviarFirmasConstancia(st.constanciaId, st.firmas, st.destinoId);
         await ARStorage.del(key);
         ok++;
-      } catch(e) { if (esErrorDeConexion(e)) return; fallidas++; console.error('[sync constancia]', key, e); }
+      } catch(e) { if (esErrorDeConexion(e)) return; if (e.status === 410) { await ARStorage.del(key); continue; } fallidas++; console.error('[sync constancia]', key, e); }
     }
     for (const key of await ARStorage.keys('constancia_firma_pendiente_')) {
       try {
@@ -9244,7 +9366,7 @@ async function sincronizarConstanciasPendientes() {
         await enviarFirmasConstancia(p.constanciaId, { [p.tipo]: p.firma }, p.destinoId);
         await ARStorage.del(key);
         ok++;
-      } catch(e) { if (esErrorDeConexion(e)) return; fallidas++; console.error('[sync firma]', key, e); }
+      } catch(e) { if (esErrorDeConexion(e)) return; if (e.status === 410) { await ARStorage.del(key); continue; } fallidas++; console.error('[sync firma]', key, e); }
     }
   } finally {
     _sincronizandoConstancias = false;

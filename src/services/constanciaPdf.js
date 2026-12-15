@@ -99,7 +99,9 @@ function enviarPendientes() {
     await asegurarTabla();
     const { rows } = await db.query(
       `SELECT id, constancia_id, empleador_id, encode(pdf, 'base64') AS b64, medio, destinatarios, enviado_por
-         FROM public.constancia_pdfs WHERE enviado_crm_en IS NULL AND intentos < 1000 ORDER BY creado_en LIMIT 20`
+         FROM public.constancia_pdfs WHERE enviado_crm_en IS NULL AND intentos < 1000
+          AND NOT EXISTS (SELECT 1 FROM public.constancias c WHERE c.id = constancia_id AND c.eliminada_en IS NOT NULL)
+        ORDER BY creado_en LIMIT 20`
     );
     for (const r of rows) {
       try {
