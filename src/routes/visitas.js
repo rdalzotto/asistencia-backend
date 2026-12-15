@@ -221,12 +221,24 @@ router.post('/', auth, async (req, res) => {
   // No permitir crear visitas con fecha anterior a hoy (validación de respaldo a la del frontend)
   // Usa hora ARGENTINA, no la hora del servidor (Railway corre en UTC — comparar con UTC directo
   // generaba bloqueos falsos durante la noche, cuando en Argentina todavía es "hoy" pero en UTC ya es "mañana")
+  // Una visita programada sin señal llega cuando vuelve la conexión, quizás al
+  // día siguiente: cuenta el día en que se cargó en el teléfono (cargada_en),
+  // con un máximo de 7 días para atrás.
   const hoyArg = fechaHoyArgentina();
-  if (fecha < hoyArg)
+  let diaCarga = hoyArg;
+  const cargadaEn = req.body.cargada_en ? new Date(req.body.cargada_en) : null;
+  if (cargadaEn && !isNaN(cargadaEn) && Date.now() - cargadaEn.getTime() < 7 * 86400000) {
+    diaCarga = new Date(cargadaEn.getTime() - 3*60*60*1000).toISOString().split('T')[0];
+  }
+  if (fecha < diaCarga)
     return res.status(400).json({ error: 'La fecha de la visita no puede ser anterior a hoy' });
-  if (fecha === hoyArg && hora_estimada_salida && hora_estimada_salida < horaAhoraArgentina())
-    return res.status(400).json({ error: 'La hora de salida no puede ser anterior a la hora actual' });
-  const empleadoId = req.user.rol === 'admin' ? (req.body.empleado_id || null) : req.user.empleadoId;
+  // La hora de salida de hoy puede estar pasada: sirve para registrar la visita
+  // del día (la pantalla ya lo avisaba como permitido, pero acá se rechazaba).
+  // El administrador que no elige a otro programa su propia visita: antes quedaba
+  // sin persona (empleado_id vacío) y no aparecía en ninguna lista (15/12/2026).
+  const empleadoId = req.user.rol === 'admin' ? (req.body.empleado_id || req.user.empleadoId || null) : req.user.empleadoId;
+  if (!empleadoId)
+    return res.status(400).json({ error: 'Elegí la persona que hace la visita' });
   // Si un empleado (no admin) programa una visita cuya salida cae en la ventana
   // excepcional (18:00-05:00), la visita queda pendiente de aprobación del
   // admin sin importar lo que mande el cliente en `estado` — recién aprobada
@@ -236,17 +248,22 @@ router.post('/', auth, async (req, res) => {
   const requiereAutorizacionHorario = req.user.rol !== 'admin' && jornada.horaEnVentanaExcepcional(hora_estimada_salida);
   const estadoFinal = requiereAutorizacionHorario ? 'pendiente_aprobacion' : (estado || 'programada');
   // Anti-duplicado: si en los últimos 15 segundos ya se creó una visita idéntica
-  // (mismo empleado, fecha, hora y primer destino), no crear otra — probablemente doble-tap/doble-submit
+  // (mismo empleado, fecha, hora y primer destino), no crear otra — probablemente doble-tap/doble-submit.
+  // Si viene de la cola sin señal (cargada_en), se mira hasta 7 días: el primer
+  // envío pudo haber llegado aunque el teléfono no recibió la respuesta.
+  // La hora se compara como hora ('06:15' = '06:15:00'); antes se comparaba como
+  // texto y nunca coincidía, así que este control no funcionaba.
   try {
+    const ventana = cargadaEn ? '7 days' : '15 seconds';
     const { rows: dup } = await db.query(`
       SELECT v.id FROM public.visitas v
       JOIN public.visita_destinos vd ON vd.visita_id = v.id AND vd.orden = 1
       WHERE v.empleador_id = $1 AND v.empleado_id = $2 AND v.fecha = $3
-        AND COALESCE(v.hora_estimada_salida::text,'') = COALESCE($4::text,'')
+        AND v.hora_estimada_salida IS NOT DISTINCT FROM $4::time
         AND vd.cliente_nombre = $5
-        AND v.creado_en > NOW() - INTERVAL '15 seconds'
+        AND v.creado_en > NOW() - $6::interval
       LIMIT 1
-    `, [req.user.empleadorId, empleadoId, fecha, hora_estimada_salida || null, destinos[0].cliente_nombre]);
+    `, [req.user.empleadorId, empleadoId, fecha, hora_estimada_salida || null, destinos[0].cliente_nombre, ventana]);
     if (dup.length) {
       const { rows: [visitaExistente] } = await db.query(`
         SELECT v.*, e.nombre as emp_nombre, e.apellido as emp_apellido,

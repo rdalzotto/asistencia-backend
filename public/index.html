@@ -523,7 +523,10 @@ body{font-family:var(--font);background:var(--bg);color:var(--text);min-height:1
         <button class="btn btn-sm btn-primary" id="btn-vis-vista-lista-admin" onclick="cambiarVistaVisitasAdmin('lista')">📋 Lista</button>
         <button class="btn btn-sm btn-secondary" id="btn-vis-vista-calendario-admin" onclick="cambiarVistaVisitasAdmin('calendario')">📅 Calendario</button>
       </div>
-      <button class="btn btn-primary" style="margin-bottom:16px" onclick="abrirModalNuevaVisita()">+ Programar visita</button>
+      <div style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap">
+        <button class="btn btn-primary" onclick="abrirModalNuevaVisita()">+ Programar visita</button>
+        <button class="btn btn-secondary" onclick="abrirConstanciaEspontanea()" style="background:rgba(0,212,255,0.12);border-color:rgba(0,212,255,0.3);color:var(--accent)">📋 Constancia espontánea</button>
+      </div>
       <div id="vis-admin-vista-lista">
         <div class="card" id="card-resumen-visitas">
           <div class="card-title">📊 Resumen del período</div>
@@ -2282,8 +2285,28 @@ async function reintentarGPS() {
 // ── FICHAJE OFFLINE: si falla por falta de conexión, se guarda localmente
 // (IndexedDB vía ARStorage) y se reintenta solo al volver la señal, en vez
 // de perderse el fichaje sin aviso.
+// Falla de red: sin señal, señal débil (el teléfono cree estar "en línea" pero
+// el pedido no llega; api() lo marca con isNetworkError) o el servidor
+// reiniciándose (502/503/504). Antes la señal débil no se reconocía y las colas
+// descartaban lo guardado como si fuera un error de datos (15/12/2026).
 function esErrorDeConexion(e) {
-  return !navigator.onLine || e instanceof TypeError;
+  return !navigator.onLine || e instanceof TypeError || !!(e && e.isNetworkError) || [502, 503, 504].includes(e && e.status);
+}
+
+// Aviso que queda en pantalla hasta que se toca "Entendido" (el toast de error
+// dura unos segundos y se pierde si uno no está mirando).
+function avisoFijo(titulo, mensaje) {
+  document.getElementById('aviso-fijo')?.remove();
+  const d = document.createElement('div');
+  d.id = 'aviso-fijo';
+  d.style.cssText = 'position:fixed;inset:0;z-index:2000;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:16px';
+  d.innerHTML = '<div style="background:var(--bg2);border:1px solid var(--red);border-radius:14px;padding:20px;max-width:400px;width:100%">'
+    + '<div style="font-size:16px;font-weight:700;margin-bottom:8px"></div><div style="font-size:14px;color:var(--text2);margin-bottom:16px;white-space:pre-line"></div>'
+    + '<button class="btn btn-primary" style="width:100%">Entendido</button></div>';
+  d.querySelector('div > div').textContent = titulo;
+  d.querySelector('div > div + div').textContent = mensaje;
+  d.querySelector('button').onclick = () => d.remove();
+  document.body.appendChild(d);
 }
 
 // Guarda la hora REAL del fichaje (hora_offline): el servidor la usa en vez
@@ -5009,9 +5032,10 @@ async function cargarVisitasAdmin() {
     document.getElementById('vis-total-visitas').textContent=visitas.length;
     document.getElementById('vis-total-km').textContent=totalKm.toFixed(1);
     document.getElementById('vis-total-viaticos').textContent='$'+totalVia.toFixed(0);
-    if (!visitas.length) { cont.innerHTML='<p style="color:var(--text3);text-align:center;padding:16px">Sin visitas '+(filtroCliente?'para ese cliente':'en el período')+'</p>'; return; }
-    cont.innerHTML = visitas.map(v => renderTarjetaVisita(v,true)).join('');
-  } catch { cont.innerHTML='<p style="color:var(--red);text-align:center;padding:16px">Error cargando visitas</p>'; }
+    const pendNuevas = await htmlVisitasNuevasPendientes();
+    if (!visitas.length) { cont.innerHTML = pendNuevas + '<p style="color:var(--text3);text-align:center;padding:16px">Sin visitas '+(filtroCliente?'para ese cliente':'en el período')+'</p>'; return; }
+    cont.innerHTML = pendNuevas + visitas.map(v => renderTarjetaVisita(v,true)).join('');
+  } catch { cont.innerHTML = (await htmlVisitasNuevasPendientes().catch(() => '')) + '<p style="color:var(--red);text-align:center;padding:16px">Error cargando visitas — si no hay señal, las visitas guardadas en este teléfono aparecen arriba</p>'; }
 }
 
 let _debounceFiltroCliente = null;
@@ -5393,11 +5417,53 @@ async function mostrarPendientesVisitas() {
   el.textContent = n ? '📴 ' + n + ' acción(es) de visitas guardadas sin señal — se envían solas al reconectar (tocá para reintentar)' : '';
 }
 
+// Visitas programadas sin señal que todavía no llegaron al servidor. Desde la
+// tarjeta se puede hacer la constancia (como espontánea) sin esperar la señal.
+async function htmlVisitasNuevasPendientes() {
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  let html = '';
+  for (const key of (await ARStorage.keys('visita_pendiente_')).sort()) {
+    const p = await ARStorage.get(key);
+    if (p?.cambioLocal?.tipo !== 'alta') continue;
+    const v = p.cambioLocal.visita || {};
+    const nombres = (v.destinos || []).map(d => d.cliente_nombre).filter(Boolean).join(' / ');
+    html += '<div class="card" style="border:1px solid ' + (p.error ? 'var(--red)' : 'var(--orange)') + ';margin-bottom:10px">'
+      + '<div style="font-size:12px;font-weight:700;color:' + (p.error ? 'var(--red)' : 'var(--orange)') + '">' + (p.error ? '⚠ No enviada: ' + esc(p.error) : '📴 Pendiente de enviar (se manda sola con señal)') + '</div>'
+      + '<div style="font-size:14px;font-weight:600;margin-top:6px">' + esc(nombres) + '</div>'
+      + '<div style="font-size:12px;color:var(--text2)">' + esc(String(v.fecha || '').split('-').reverse().join('/')) + (v.hora_estimada_salida ? ' · salida ' + esc(v.hora_estimada_salida) : '') + '</div>'
+      + '<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">'
+      + '<button class="btn btn-sm" style="background:rgba(0,212,255,0.15);color:var(--accent);border:1px solid rgba(0,212,255,0.3)" data-pend="' + esc(key) + '" onclick="constanciaDeVisitaPendiente(this.dataset.pend)">📋 Constancia</button>'
+      + (p.error ? '<button class="btn btn-sm btn-secondary" data-pend="' + esc(key) + '" onclick="descartarVisitaPendiente(this.dataset.pend)">Descartar</button>' : '')
+      + '</div></div>';
+  }
+  return html;
+}
+
+async function constanciaDeVisitaPendiente(key) {
+  const p = await ARStorage.get(key);
+  const v = p?.cambioLocal?.visita || {};
+  const d0 = (v.destinos || [])[0] || {};
+  await abrirConstancia(null, {
+    espontanea: true,
+    establecimiento: (v.destinos || []).map(d => d.cliente_nombre).filter(Boolean).join(' / '),
+    direccion: d0.domicilio || '', localidad: d0.localidad || '',
+    hora_inicio: v.hora_estimada_salida || '',
+  });
+}
+
+async function descartarVisitaPendiente(key) {
+  if (!confirm('¿Descartar esta visita que no se pudo enviar? No se puede deshacer.')) return;
+  await ARStorage.del(key);
+  await mostrarPendientesVisitas();
+  if (STATE.rol==='admin') await cargarVisitasAdmin(); else await cargarMisVisitas();
+}
+
 async function procesarVisitasPendientes() {
   const keys = (await ARStorage.keys('visita_pendiente_')).sort();
   let enviados = 0;
   for (const key of keys) {
     const p = await ARStorage.get(key);
+    if (!p || p.error) continue; // con error: espera que la persona decida
     try {
       // Una acción puede tener varios pasos (rendición = cierre + gasto); si
       // se corta a mitad, se guarda desde el paso que falta.
@@ -5411,6 +5477,13 @@ async function procesarVisitasPendientes() {
       enviados++;
     } catch(e) {
       if (esErrorDeConexion(e)) break;
+      if (p.cambioLocal?.tipo === 'alta') {
+        // Una visita nueva no se descarta sola: queda con el motivo, a la vista.
+        p.error = e.message;
+        await ARStorage.set(key, p);
+        avisoFijo('⚠ Una visita guardada sin señal no se pudo enviar', e.message + '\nQuedó en la lista como «no enviada»: podés descartarla o volver a cargarla.');
+        continue;
+      }
       await ARStorage.del(key);
       toast('⚠ Una acción de visita guardada sin señal no se pudo enviar: ' + e.message, 'error', 8000);
     }
@@ -5534,6 +5607,8 @@ async function abrirModalNuevaVisita() {
   try {
     const emps = await api('/config/empleados');
     document.getElementById('vis-empleado-id').innerHTML = emps.map(e=>'<option value="'+e.id+'">'+e.nombre+' '+e.apellido+'</option>').join('');
+    // La visita es de quien la programa, salvo que elija a otro (15/12/2026).
+    if (STATE.empleadoId && emps.some(e => e.id == STATE.empleadoId)) document.getElementById('vis-empleado-id').value = STATE.empleadoId;
   } catch {}
   const btn = document.getElementById('btn-guardar-visita');
   btn.textContent = 'Guardar visita';
@@ -5857,7 +5932,19 @@ async function guardarVisita() {
     const body={fecha,hora_estimada_salida:document.getElementById('vis-hora-salida').value||null,hora_estimada_regreso:document.getElementById('vis-hora-regreso').value||null,origen:document.getElementById('vis-origen').value,km_estimados:parseFloat(document.getElementById('vis-km-est').value)||0,viatico_estimado:parseFloat(document.getElementById('vis-viatico-est').value)||0,observaciones:document.getElementById('vis-obs').value.trim(),destinos:visDestinos,recursos_ids:recursosIds,empleado_id:empId,acompanantes:acompanantesBody};
     if (editId) { await api('/visitas/'+editId,{method:'PATCH',body:JSON.stringify(body)}); toast('Visita actualizada ✓','success'); }
     else {
-      const nueva = await api('/visitas',{method:'POST',body:JSON.stringify(body)});
+      let nueva;
+      try {
+        nueva = await api('/visitas',{method:'POST',body:JSON.stringify(body)});
+      } catch(e) {
+        if (!esErrorDeConexion(e)) throw e;
+        // Sin señal: queda guardada en el teléfono y se manda sola al volver.
+        body.cargada_en = new Date().toISOString();
+        await encolarAccionVisita(null, [{ url: '/visitas', method: 'POST', body }], { tipo: 'alta', visita: body });
+        cerrarModal('modal-nueva-visita'); visDestinos=[]; visAcompanantes=[];
+        avisoFijo('📴 Visita guardada en el teléfono', 'No hay señal. La visita quedó guardada y se envía sola cuando vuelva la conexión.\nMientras tanto aparece en la lista como «pendiente de enviar» y desde ahí podés hacer la constancia.');
+        if (STATE.rol==='admin') await cargarVisitasAdmin(); else await cargarMisVisitas();
+        return;
+      }
       if (nueva.estado === 'pendiente_aprobacion') {
         toast('📋 Visita fuera de horario habitual — queda pendiente de que el administrador la autorice antes de que puedas fichar sin GPS en ese horario.', 'info', 9000);
       } else {
@@ -5867,7 +5954,7 @@ async function guardarVisita() {
     }
     cerrarModal('modal-nueva-visita'); visDestinos=[]; visAcompanantes=[];
     if (STATE.rol==='admin') await cargarVisitasAdmin(); else await cargarMisVisitas();
-  } catch(e) { toast(e.message,'error'); }
+  } catch(e) { avisoFijo('⚠ La visita NO se guardó', e.message); }
   finally { btn.disabled = false; btn.textContent = textoOriginal; }
 }
 
@@ -6024,13 +6111,14 @@ async function cargarMisVisitas() {
       if (['completada','cancelada','rechazada'].includes(v.estado) && fechaV === hoy) return false;
       return true;
     });
+    const pendNuevas = await htmlVisitasNuevasPendientes();
     if (!visiblesPorTecnico.length) {
-      cont.innerHTML='<p style="color:var(--text3);font-size:14px;text-align:center;padding:16px">Sin visitas pendientes en el período</p>';
+      cont.innerHTML = pendNuevas + '<p style="color:var(--text3);font-size:14px;text-align:center;padding:16px">Sin visitas pendientes en el período</p>';
       return;
     }
-    cont.innerHTML = (desdeCache ? '<p style="font-size:12px;color:var(--orange);text-align:center;margin-bottom:8px">📴 Sin señal — mostrando la última lista guardada en la tablet</p>' : '')
+    cont.innerHTML = pendNuevas + (desdeCache ? '<p style="font-size:12px;color:var(--orange);text-align:center;margin-bottom:8px">📴 Sin señal — mostrando la última lista guardada en la tablet</p>' : '')
       + visiblesPorTecnico.map(v => renderTarjetaVisita(v,false)).join('');
-  } catch { cont.innerHTML='<p style="color:var(--red);font-size:13px;text-align:center">Error cargando — sin señal y sin una lista guardada para este período</p>'; }
+  } catch { cont.innerHTML = (await htmlVisitasNuevasPendientes().catch(() => '')) + '<p style="color:var(--red);font-size:13px;text-align:center">Error cargando — sin señal y sin una lista guardada para este período</p>'; }
 }
 
 // ── CALENDARIO DE MIS VISITAS (empleado) ────────────────────────────────────
