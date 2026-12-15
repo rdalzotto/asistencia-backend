@@ -10,6 +10,7 @@ const db = require('../db');
 const { auth, soloAdmin } = require('../middleware/auth');
 const svc = require('../services/planillasService');
 const { CATALOGO_VERSION, MODULOS, PLANTILLAS, itemsDeModulo } = require('../data/catalogoAgro');
+const crm = require('../services/crmService');
 
 const FOTO_MAX_BYTES = 1.5 * 1024 * 1024; // la tablet las comprime a ~200 KB; esto es un tope de seguridad
 
@@ -235,6 +236,23 @@ async function destinoPropio(empleadorId, destinoId) {
 // actividades registradas, instalaciones ya relevadas (para repetirlas con sus
 // datos), acciones abiertas a verificar y el último índice.
 // excluirRel: relevamiento en curso, para no compararlo consigo mismo.
+// Perfil del establecimiento cargado en el sistema EXIT (CRM, 15/12/2026):
+// actividades de campo, quién las hace, certificación y los temas (módulos)
+// que corresponden. Si el CRM no responde, la planilla sigue sin perfil.
+async function perfilDelSistemaExit(empleadorId, destinoId) {
+  try {
+    const { rows: [d] } = await db.query(
+      'SELECT crm_establecimiento_id FROM public.destinos_externos WHERE empleador_id = $1 AND id = $2', [empleadorId, destinoId]);
+    if (!d?.crm_establecimiento_id) return null;
+    const datos = await crm.establecimientos();
+    const est = (datos.establecimientos || []).find(e => e.id === d.crm_establecimiento_id);
+    return est ? svc.perfilDeEstablecimiento(est) : null;
+  } catch (err) {
+    console.error('[CHK] perfil del sistema EXIT:', err.message);
+    return null;
+  }
+}
+
 async function contextoDestino(empleadorId, destinoId, excluirRel = null) {
   const excl = svc.esUuid(excluirRel) ? excluirRel : '00000000-0000-0000-0000-000000000000';
   const [act, inst, acc, ult, prev] = await Promise.all([
@@ -268,8 +286,15 @@ async function contextoDestino(empleadorId, destinoId, excluirRel = null) {
               WHERE r.empleador_id = $1 AND r.destino_id = $2 AND x.item_id IS NOT NULL AND r.id <> $3::uuid
               ORDER BY i.modulo_codigo, lower(COALESCE(i.etiqueta,'')), x.item_id, r.creado_en DESC`, [empleadorId, destinoId, excl]),
   ]);
-  return { destino_id: Number(destinoId), actividades: act.rows, instancias_conocidas: inst.rows, acciones_abiertas: acc.rows,
-    ultimo: ult.rows[0] || null, respuestas_anteriores: prev.rows };
+  const perfil = await perfilDelSistemaExit(empleadorId, destinoId);
+  // Primero las del sistema EXIT (fuente única); después las que se anotaron
+  // en visitas y todavía no están allá.
+  const delSistema = perfil ? perfil.actividades : [];
+  const nombres = new Set(delSistema.map(a => a.actividad.toLowerCase()));
+  const locales = act.rows.filter(a => !nombres.has(String(a.actividad).toLowerCase()));
+  return { destino_id: Number(destinoId), actividades: [...delSistema, ...locales], instancias_conocidas: inst.rows, acciones_abiertas: acc.rows,
+    ultimo: ult.rows[0] || null, respuestas_anteriores: prev.rows,
+    perfil: perfil ? { certificacion: perfil.certificacion, modulos_sugeridos: perfil.modulos_sugeridos } : null };
 }
 
 router.get('/destinos/:id/contexto', auth, async (req, res) => {

@@ -7476,6 +7476,69 @@ function _botonesItem(id, cat, texto) {
 function _editItem(btn) { editarItemMenu(btn.dataset.iid, btn.dataset.cat, btn.dataset.txt); }
 function _delItem(btn) { eliminarItemMenu(btn.dataset.iid, btn.dataset.cat, btn.dataset.txt); }
 
+// ── Frentes de trabajo según el perfil del establecimiento ──────────────────
+// El perfil (actividades de campo, quién las hace, certificación) se carga en
+// el sistema EXIT y llega con los establecimientos del CRM, que la tablet
+// guarda para usar sin señal. Si el lugar de la constancia tiene perfil, sus
+// actividades se ofrecen primero como frentes; la lista general queda en
+// «Otros frentes». Sin perfil, la pantalla queda como siempre.
+function _claveLugarConstancia() {
+  return (CONST_STATE.destinoId || '') + '|' + String(CONST_STATE.datos?.establecimiento_sector || '').trim().toLowerCase();
+}
+function perfilDeLugar(lista, destinoId, lugar) {
+  let est = destinoId ? buscarEstablecimientoCrm(lista, { destinoId }) : null;
+  if (!est) {
+    const l = String(lugar || '').trim().toLowerCase();
+    est = (lista || []).filter(e => e.destino_nombre && l.startsWith(e.destino_nombre.trim().toLowerCase()))
+      .sort((a, b) => b.destino_nombre.length - a.destino_nombre.length)[0] || null;
+  }
+  if (!est || !Array.isArray(est.actividades) || !est.actividades.length) return null;
+  return {
+    nombre: est.destino_nombre,
+    actividades: est.actividades,
+    certificacion: est.certificacionEstandar ? est.certificacionEstandar + (est.certificacionEstado === 'CERTIFICADO' ? ' (certificado)' : ' (en proceso)') : null,
+  };
+}
+async function _cargarPerfilConstancia(clave) {
+  let cache = null;
+  try { cache = await ARStorage.get('crm_establecimientos'); } catch (e) { /* sin copia */ }
+  if (!cache && navigator.onLine) { try { cache = await cargarCrmEstablecimientos(); } catch (e) { /* sin CRM */ } }
+  if (CONST_STATE._perfilClave !== clave) return;
+  CONST_STATE._perfil = perfilDeLugar(cache?.establecimientos, CONST_STATE.destinoId, CONST_STATE.datos?.establecimiento_sector);
+  CONST_STATE._perfilListo = true;
+  if (CONST_PASOS[CONST_STATE.pasoActual]?.id === 'tipo') renderConstanciaPaso();
+}
+function toggleFrenteLibre(texto, checked) {
+  const lista = CONST_STATE.selecciones.frente_trabajo = CONST_STATE.selecciones.frente_trabajo || [];
+  const i = lista.findIndex(s => !s.item_id && s.texto_libre === texto);
+  if (checked && i < 0) lista.push({ item_id: null, texto_libre: texto, nivel_riesgo: null, normativa_frente: null });
+  if (!checked && i >= 0) lista.splice(i, 1);
+}
+function actualizarFrenteLibreExtra(btn, campo, valor) {
+  const sel = (CONST_STATE.selecciones.frente_trabajo || []).find(s => !s.item_id && s.texto_libre === btn.dataset.txt);
+  if (sel) sel[campo] = valor;
+}
+function _htmlFrentesConstancia(frentes, sF) {
+  const clave = _claveLugarConstancia();
+  if (CONST_STATE._perfilClave !== clave) {
+    CONST_STATE._perfilClave = clave; CONST_STATE._perfil = null; CONST_STATE._perfilListo = false;
+    _cargarPerfilConstancia(clave);
+  }
+  const general = frentes.map(f=>{const sel=sF.find(s=>s.item_id==f.id); return `<div style="background:var(--bg3);border-radius:8px;padding:10px;margin-bottom:8px"><div style="display:flex;align-items:center;gap:2px"><label style="display:flex;align-items:center;gap:10px;cursor:pointer;flex:1"><input type="checkbox" value="${f.id}" ${sel?'checked':''} onchange="toggleSeleccion('frente_trabajo',${f.id},'',this.checked);renderConstanciaPaso()" style="width:16px;height:16px;accent-color:var(--accent)"><span style="font-size:13px;flex:1">${f.texto}</span></label>${_botonesItem(f.id,'frente_trabajo',f.texto)}</div>${sel?`<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px"><select onchange="actualizarFrenteExtra(${f.id},'nivel_riesgo',this.value)" style="background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);padding:6px;font-size:12px"><option value="">Nivel riesgo</option><option value="Riesgo bajo" ${['Riesgo bajo','Bajo riesgo'].includes(sel.nivel_riesgo)?'selected':''}>🟢 Bajo</option><option value="Riesgo medio" ${['Riesgo medio','Riesgo moderado'].includes(sel.nivel_riesgo)?'selected':''}>🟡 Medio</option><option value="Riesgo alto" ${['Riesgo alto','Alto riesgo'].includes(sel.nivel_riesgo)?'selected':''}>🟠 Alto</option><option value="Riesgo crítico" ${sel.nivel_riesgo==='Riesgo crítico'?'selected':''}>⛔ Crítico</option></select><input type="text" placeholder="Normativa..." value="${sel.normativa_frente||''}" onchange="actualizarFrenteExtra(${f.id},'normativa_frente',this.value)" style="background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);padding:6px;font-size:12px"></div>`:''}</div>`;}).join('');
+  const perfil = CONST_STATE._perfil;
+  if (!perfil) return general;
+  const estilo = 'background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);padding:6px;font-size:12px';
+  const filas = perfil.actividades.map(a => {
+    const sel = sF.find(s => !s.item_id && s.texto_libre === a.nombre);
+    const quien = [a.propia && 'personal propio', a.contratista && 'contratistas', a.tercero && 'tercero'].filter(Boolean).join(' y ');
+    const txt = escHtml(a.nombre);
+    return `<div style="background:var(--bg3);border-radius:8px;padding:10px;margin-bottom:8px"><label style="display:flex;align-items:center;gap:10px;cursor:pointer"><input type="checkbox" data-txt="${txt}" ${sel ? 'checked' : ''} onchange="toggleFrenteLibre(this.dataset.txt,this.checked);renderConstanciaPaso()" style="width:16px;height:16px;accent-color:var(--accent)"><span style="font-size:13px;flex:1">${txt}<small style="display:block;color:var(--text3)">${escHtml(a.rubro || '')}${quien ? ' · ' + escHtml(quien) : ''}</small></span></label>${sel ? `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px"><select data-txt="${txt}" onchange="actualizarFrenteLibreExtra(this,'nivel_riesgo',this.value)" style="${estilo}"><option value="">Nivel riesgo</option>${[['Riesgo bajo','🟢 Bajo'],['Riesgo medio','🟡 Medio'],['Riesgo alto','🟠 Alto'],['Riesgo crítico','⛔ Crítico']].map(([v,t]) => `<option value="${v}" ${sel.nivel_riesgo === v ? 'selected' : ''}>${t}</option>`).join('')}</select><input type="text" data-txt="${txt}" placeholder="Normativa..." value="${escHtml(sel.normativa_frente || '')}" onchange="actualizarFrenteLibreExtra(this,'normativa_frente',this.value)" style="${estilo}"></div>` : ''}</div>`;
+  }).join('');
+  const abiertos = sF.some(s => s.item_id);
+  return `<div style="font-size:12px;color:var(--text2);margin-bottom:8px">Actividades de <b>${escHtml(perfil.nombre)}</b>${perfil.certificacion ? ' · ' + escHtml(perfil.certificacion) : ''}</div>${filas}`
+    + `<details ${abiertos ? 'open' : ''} style="margin:6px 0"><summary style="cursor:pointer;font-size:12px;color:var(--text2);padding:6px 0">Otros frentes (lista general)</summary>${general}</details>`;
+}
+
 function renderPasoTipo() {
   const tipos=CONST_STATE.itemsMenu.tipo_visita||[], frentes=CONST_STATE.itemsMenu.frente_trabajo||[];
   const sT=CONST_STATE.selecciones.tipo_visita||[], sF=CONST_STATE.selecciones.frente_trabajo||[];
@@ -7486,7 +7549,7 @@ function renderPasoTipo() {
   ${tipos.map(t=>itemRow(t.id,'tipo_visita','var(--accent)',!!sT.find(s=>s.item_id==t.id),t.texto,`toggleSeleccion('tipo_visita',${t.id},'',this.checked)`)).join('')}
   <button onclick="agregarItemNuevo('tipo_visita')" style="background:none;border:1px dashed var(--border);color:var(--text2);border-radius:8px;padding:8px 12px;font-size:12px;cursor:pointer;width:100%;margin-bottom:16px">+ Agregar tipo no listado</button>
   <div style="font-size:12px;font-weight:700;color:var(--text2);margin-bottom:8px;text-transform:uppercase">Frentes de trabajo</div>
-  ${frentes.map(f=>{const sel=sF.find(s=>s.item_id==f.id); return `<div style="background:var(--bg3);border-radius:8px;padding:10px;margin-bottom:8px"><div style="display:flex;align-items:center;gap:2px"><label style="display:flex;align-items:center;gap:10px;cursor:pointer;flex:1"><input type="checkbox" value="${f.id}" ${sel?'checked':''} onchange="toggleSeleccion('frente_trabajo',${f.id},'',this.checked);renderConstanciaPaso()" style="width:16px;height:16px;accent-color:var(--accent)"><span style="font-size:13px;flex:1">${f.texto}</span></label>${_botonesItem(f.id,'frente_trabajo',f.texto)}</div>${sel?`<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px"><select onchange="actualizarFrenteExtra(${f.id},'nivel_riesgo',this.value)" style="background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);padding:6px;font-size:12px"><option value="">Nivel riesgo</option><option value="Riesgo bajo" ${['Riesgo bajo','Bajo riesgo'].includes(sel.nivel_riesgo)?'selected':''}>🟢 Bajo</option><option value="Riesgo medio" ${['Riesgo medio','Riesgo moderado'].includes(sel.nivel_riesgo)?'selected':''}>🟡 Medio</option><option value="Riesgo alto" ${['Riesgo alto','Alto riesgo'].includes(sel.nivel_riesgo)?'selected':''}>🟠 Alto</option><option value="Riesgo crítico" ${sel.nivel_riesgo==='Riesgo crítico'?'selected':''}>⛔ Crítico</option></select><input type="text" placeholder="Normativa..." value="${sel.normativa_frente||''}" onchange="actualizarFrenteExtra(${f.id},'normativa_frente',this.value)" style="background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);padding:6px;font-size:12px"></div>`:''}</div>`;}).join('')}
+  ${_htmlFrentesConstancia(frentes,sF)}
   <button onclick="agregarItemNuevo('frente_trabajo')" style="background:none;border:1px dashed var(--border);color:var(--text2);border-radius:8px;padding:8px 12px;font-size:12px;cursor:pointer;width:100%;margin-top:4px">+ Agregar frente no listado</button>`;
 }
 

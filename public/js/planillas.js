@@ -471,7 +471,8 @@ textarea.pl-in{min-height:64px;resize:vertical}
     h += `<div class="pl-sec">Actividades que se están haciendo hoy</div><div>`;
     for (const a of acts) {
       const on = obs.some(o => o.actividad_id === a.id);
-      h += `<button class="pl-chip ${on ? 'on' : ''}" data-a="act" data-id="${a.id}">${esc(a.actividad)}${a.frecuencia !== 'permanente' ? ' <small>(' + esc(a.frecuencia) + ')</small>' : ''}</button>`;
+      const nota = [a.frecuencia !== 'permanente' ? a.frecuencia : '', a.contratista ? 'con contratistas' : ''].filter(Boolean).join(', ');
+      h += `<button class="pl-chip ${on ? 'on' : ''}" data-a="act" data-id="${esc(a.id)}">${esc(a.actividad)}${nota ? ' <small>(' + esc(nota) + ')</small>' : ''}</button>`;
     }
     for (const o of obs.filter(o => !o.actividad_id)) h += `<button class="pl-chip on" data-a="act-quitar" data-v="${esc(o.texto)}">${esc(o.texto)} ✕</button>`;
     h += `</div><div style="display:flex;gap:8px"><input class="pl-in" id="pl-act-nueva" placeholder="Otra actividad no registrada (ej.: arreglo de alambrado)"><button class="btn btn-secondary btn-sm" data-a="act-nueva">Agregar</button></div>
@@ -512,15 +513,24 @@ textarea.pl-in{min-height:64px;resize:vertical}
       return h + '</div>';
     }
 
-    h += `<div class="pl-grid2">`;
-    for (const m of P.cat.modulos) {
+    // Con perfil del sistema EXIT: primero los temas de las actividades del
+    // establecimiento; los demás quedan a mano en «Otros temas».
+    const perfil = P.ctx.perfil;
+    const sug = new Set(perfil?.modulos_sugeridos || []);
+    const tarjeta = m => {
       const n = P.doc.instancias.filter(i => i.modulo_codigo === m.codigo).length;
-      if (!m.repetible && n) continue;
+      if (!m.repetible && n) return '';
       const k = conocidasDe(m.codigo).length;
-      h += `<div class="pl-card pl-row" data-a="add-mod" data-v="${m.codigo}" style="margin:0"><div class="n"><b>${esc(m.nombre)}</b>
+      return `<div class="pl-card pl-row" data-a="add-mod" data-v="${m.codigo}" style="margin:0"><div class="n"><b>${esc(m.nombre)}</b>
         <small>${m.items.length} ítems${n ? ` · ya cargados: ${n}` : ''}${k ? ` · ${k} de visitas anteriores` : ''}</small></div></div>`;
+    };
+    if (perfil?.certificacion) h += `<div class="pl-card" style="font-size:13px">Certificación ${esc(perfil.certificacion.estandar)} (${esc(perfil.certificacion.estado)})${P.doc.rel.nivel !== 'C' ? ' · para revisar sus requisitos elegí el nivel Certificación, abajo' : ''}.</div>`;
+    if (sug.size) {
+      h += `<div class="pl-sec">Para este establecimiento</div><div class="pl-grid2">${P.cat.modulos.filter(m => sug.has(m.codigo)).map(tarjeta).join('')}</div>`;
+      h += `<details class="pl-card" style="margin-top:10px"><summary style="cursor:pointer;font-weight:600">Otros temas</summary><div class="pl-grid2" style="margin-top:8px">${P.cat.modulos.filter(m => !sug.has(m.codigo)).map(tarjeta).join('')}</div></details>`;
+    } else {
+      h += `<div class="pl-grid2">${P.cat.modulos.map(tarjeta).join('')}</div>`;
     }
-    h += `</div>`;
     const pls = P.cat.plantillas || [];
     h += `<details class="pl-card" style="margin-top:14px"><summary style="cursor:pointer;font-weight:600">Recorrida completa: varios temas juntos</summary>
       <div style="font-size:12px;color:var(--text2);margin:8px 0">Solo si en esta visita toca revisar todo. Agrega varios temas de una vez; los que no uses se quitan.</div>
@@ -966,7 +976,8 @@ textarea.pl-in{min-height:64px;resize:vertical}
       guardar(); return pintar();
     }
     if (a === 'act') {
-      const id = Number(el.dataset.id);
+      // Las del sistema EXIT tienen id de texto ('exit:FOR-PODA-BAJA'); las anotadas en visitas, número.
+      const id = /^\d+$/.test(el.dataset.id) ? Number(el.dataset.id) : el.dataset.id;
       const obs = P.doc.rel.actividades_observadas;
       const i = obs.findIndex(o => o.actividad_id === id);
       if (i >= 0) obs.splice(i, 1); else obs.push({ actividad_id: id, texto: P.ctx.actividades.find(x => x.id === id)?.actividad });

@@ -162,7 +162,39 @@ function textoHallazgo(r) {
   return obs ? `${r.item_texto}. ${obs}` : r.item_texto;
 }
 
+// Perfil de un establecimiento tal como lo manda el sistema EXIT (CRM,
+// /api/integracion/v1/establecimientos): lo pasa al formato de las
+// actividades de la planilla y junta los temas (módulos) sugeridos.
+// M0 (condiciones básicas) va siempre; con certificación se suma M15.
+const FREC = { PERMANENTE: 'permanente', ESTACIONAL: 'estacional', EVENTUAL: 'eventual' };
+function perfilDeEstablecimiento(est) {
+  const acts = Array.isArray(est?.actividades) ? est.actividades : [];
+  const actividades = acts.map(a => {
+    const quien = [a.propia && 'personal propio', a.contratista && 'contratistas', a.tercero && 'tercero'].filter(Boolean);
+    return {
+      id: 'exit:' + a.codigo,
+      actividad: a.nombre,
+      rubro: a.rubro || null,
+      modulo_codigo: (a.modulos || [])[0] || null,
+      modulos: a.modulos || [],
+      frecuencia: FREC[a.frecuencia] || 'permanente',
+      contratista: a.contratista ? 'Sí' : null,
+      quien: quien.join(' y '),
+      observaciones: a.observaciones || null,
+      origen: 'sistema_exit',
+    };
+  });
+  const certificacion = est?.certificacionEstandar
+    ? { estandar: est.certificacionEstandar, estado: est.certificacionEstado === 'CERTIFICADO' ? 'certificado' : 'en proceso' }
+    : null;
+  const sug = new Set(acts.length || certificacion ? ['M0'] : []);
+  for (const a of acts) for (const m of a.modulos || []) sug.add(m);
+  if (certificacion) sug.add('M15');
+  return { actividades, certificacion, modulos_sugeridos: [...sug] };
+}
+
 module.exports = {
+  perfilDeEstablecimiento,
   RESULTADOS, PESO, PLAZO_DIAS,
   resumir, calificar, resumirRelevamiento, plazoSugerido, validarEnvio,
   estadoTrasSeguimiento, textoHallazgo, esUuid, evolucion, comparar,
