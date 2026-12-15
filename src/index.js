@@ -21,6 +21,8 @@ app.use(/^\/api\/constancias\/\d+\/pdf$/, express.json({ limit: '40mb' }));
 // Un relevamiento de extintores lleva muchas fotos (10/12/2026): antes, al pasar
 // los 10 MB, el servidor lo rechazaba entero.
 app.use('/api/extintores/auditorias', express.json({ limit: '80mb' }));
+// Fotos de la planilla de asistencia de una capacitación (15/12/2026).
+app.use('/api/crm/capacitaciones/planilla', express.json({ limit: '30mb' }));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
 

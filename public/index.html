@@ -7287,6 +7287,7 @@ function cargarDatosConstanciaExistente(c) {
   if (c.hora_fin) CONST_STATE.datos.hora_fin = c.hora_fin;
   if (c.gps_lat) { CONST_STATE.datos.gps_lat = c.gps_lat; CONST_STATE.datos.gps_lng = c.gps_lng; }
   if (c.observaciones_generales) CONST_STATE.datos.observaciones_generales = c.observaciones_generales;
+  if (c.capacitacion) CONST_STATE.datos.capacitacion = c.capacitacion;
   if (c.estado) CONST_STATE.estadoConstancia = c.estado;
   // Guardar destino_id y logo del cliente (vienen del JOIN con destinos_externos)
   if (c.destino_id) CONST_STATE.destinoId = c.destino_id;
@@ -7751,8 +7752,113 @@ async function pasarHallazgosADesvios() {
   pintarResumenPlanillas();
 }
 
+// ── Planilla de asistencia de una capacitación (15/12/2026) ─────────────────
+// En una capacitación no se carga a mano a cada participante: se le saca una
+// foto a la planilla firmada y va al Sistema de Gestión, que crea la
+// capacitación con la planilla guardada (allá se lee con la IA y se confirma la
+// asistencia). Sin señal queda guardada y se manda sola al volver.
+function _comprimirFotoPlanilla(file, max = 2000, calidad = 0.8) {
+  return new Promise((ok, mal) => {
+    const img = new Image(); const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const k = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url); ok(c.toDataURL('image/jpeg', calidad));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); mal(new Error('No se pudo leer la foto')); };
+    img.src = url;
+  });
+}
+async function _destinoDeConstancia() {
+  if (CONST_STATE.destinoId) return CONST_STATE.destinoId;
+  let cache = null;
+  try { cache = await ARStorage.get('crm_establecimientos'); } catch (e) { /* sin copia */ }
+  const l = String(CONST_STATE.datos?.establecimiento_sector || '').trim().toLowerCase();
+  const est = (cache?.establecimientos || []).filter(e => e.destino_nombre && l.startsWith(e.destino_nombre.trim().toLowerCase()))
+    .sort((a, b) => b.destino_nombre.length - a.destino_nombre.length)[0];
+  return est ? est.destino_id : null;
+}
+function _nuevoOrigenPlanilla() {
+  return 'ar-' + (window.crypto?.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2));
+}
+async function tomarFotosPlanillaCap(input) {
+  const files = [...(input.files || [])].slice(0, 10); input.value = '';
+  if (!files.length) return;
+  const cap0 = CONST_STATE.datos.capacitacion;
+  if (cap0?.numero) return toast('Ya se envió (CAP-' + String(cap0.numero).padStart(4, '0') + '). Para cambiar la planilla, subila de nuevo en el Sistema de Gestión.', 'info', 5000);
+  const destinoId = await _destinoDeConstancia();
+  if (!destinoId) return avisoFijo('No se puede enviar la planilla', 'Este establecimiento no está vinculado al Sistema de Gestión. En el paso 1, elegí el establecimiento de la lista.');
+  let fotos;
+  try { fotos = []; for (const f of files) fotos.push(await _comprimirFotoPlanilla(f)); }
+  catch (e) { return toast(e.message, 'error'); }
+  const origen = cap0?.origen_id || _nuevoOrigenPlanilla();
+  const body = { destino_id: destinoId, fecha: CONST_STATE.datos.fecha || fechaHoyAR(), origen_id: origen, fotos };
+  await ARStorage.set('planilla_cap_pendiente_' + origen, { body, guardada: new Date().toISOString() });
+  CONST_STATE.datos.capacitacion = { origen_id: origen, hojas: fotos.length, pendiente: true };
+  guardarConstanciaTrasAccion();
+  renderConstanciaPaso();
+  await enviarPlanillaCap(origen, true);
+}
+async function enviarPlanillaCap(origen, avisar) {
+  const k = 'planilla_cap_pendiente_' + origen;
+  const p = await ARStorage.get(k);
+  if (!p || p.error) return;
+  if (!navigator.onLine) { if (avisar) toast('Sin señal: la planilla queda guardada y se manda sola al volver la señal', 'info', 5000); return; }
+  try {
+    const r = await api('/crm/capacitaciones/planilla', { method: 'POST', body: JSON.stringify(p.body) });
+    await ARStorage.del(k);
+    _aplicarEstadoPlanillaCap(origen, r, p.body.fotos.length);
+    if (avisar) toast('Planilla enviada ✓ CAP-' + String(r.numero).padStart(4, '0'), 'success');
+  } catch (e) {
+    if (esErrorDeConexion(e)) { if (avisar) toast('Sin señal: la planilla queda guardada y se manda sola al volver la señal', 'info', 5000); return; }
+    p.error = e.message || 'Error'; await ARStorage.set(k, p);
+    avisoFijo('⚠ La planilla no se pudo enviar', (e.message || '') + '. Quedó guardada en la tablet; revisalo y volvé a intentar desde el paso Personal.');
+  }
+}
+function _aplicarEstadoPlanillaCap(origen, r, hojas) {
+  if (CONST_STATE.datos?.capacitacion?.origen_id !== origen) return;
+  CONST_STATE.datos.capacitacion = { origen_id: origen, id: r.id, numero: r.numero, estado: r.estado, asistentes: r.asistentes || 0, hojas: hojas || CONST_STATE.datos.capacitacion.hojas };
+  guardarConstanciaTrasAccion();
+  if (CONST_PASOS[CONST_STATE.pasoActual]?.id === 'personal') renderConstanciaPaso();
+}
+async function actualizarPlanillaCap() {
+  const cap = CONST_STATE.datos.capacitacion;
+  if (!cap?.origen_id) return;
+  if (cap.pendiente) {
+    const p = await ARStorage.get('planilla_cap_pendiente_' + cap.origen_id);
+    if (p?.error) { delete p.error; await ARStorage.set('planilla_cap_pendiente_' + cap.origen_id, p); }
+    if (p) return enviarPlanillaCap(cap.origen_id, true);
+  }
+  try { _aplicarEstadoPlanillaCap(cap.origen_id, await api('/crm/capacitaciones/planilla/' + encodeURIComponent(cap.origen_id)), cap.hojas); toast('Actualizado', 'success'); }
+  catch (e) { toast(esErrorDeConexion(e) ? 'Sin señal' : (e.message || 'No se pudo consultar'), 'error'); }
+}
+async function procesarPlanillasCapPendientes() {
+  let keys = [];
+  try { keys = await ARStorage.keys('planilla_cap_pendiente_'); } catch (e) { return; }
+  for (const k of keys) await enviarPlanillaCap(k.slice('planilla_cap_pendiente_'.length), false);
+}
+function _textoPlanillaCap(cap) {
+  if (!cap?.origen_id) return '';
+  if (cap.numero) return 'Capacitación CAP-' + String(cap.numero).padStart(4, '0') + ' en el Sistema de Gestión: '
+    + (cap.asistentes ? cap.asistentes + ' asistentes confirmados' : 'asistentes según la planilla firmada (a confirmar)') + '.';
+  return 'Planilla de asistencia firmada (' + (cap.hojas || 1) + ' hoja' + ((cap.hojas || 1) > 1 ? 's' : '') + ') pendiente de envío al Sistema de Gestión.';
+}
+function _htmlPlanillaCap() {
+  const cap = CONST_STATE.datos.capacitacion;
+  let h = `<div style="background:var(--bg3);border-radius:8px;padding:10px;margin-bottom:16px"><div style="font-size:13px;font-weight:700">📋 Capacitación: planilla de asistencia</div>`;
+  if (!cap?.origen_id) {
+    h += `<div style="font-size:12px;color:var(--text2);margin:4px 0 8px">Si fue una capacitación, sacale una foto a la planilla firmada (una por hoja) en vez de cargar a cada persona. Va al Sistema de Gestión, que la lee y arma la asistencia.</div>`;
+  } else {
+    h += `<div style="font-size:12px;margin:4px 0 8px;color:${cap.numero ? 'var(--green)' : 'var(--text2)'}">${escHtml(_textoPlanillaCap(cap))}</div>`
+      + `<button onclick="actualizarPlanillaCap()" class="btn btn-secondary btn-sm" style="margin-bottom:6px">${cap.numero ? '↻ Ver asistentes confirmados' : '↻ Enviar ahora'}</button>`;
+  }
+  if (!cap?.numero) h += `<label class="btn btn-primary btn-sm" style="cursor:pointer;display:inline-block">📷 ${cap?.origen_id ? 'Sacar las fotos de nuevo' : 'Foto de la planilla firmada'}<input type="file" accept="image/*" capture="environment" multiple hidden onchange="tomarFotosPlanillaCap(this)"></label>`;
+  return h + '</div>';
+}
+
 function renderPasoPersonal() {
   return `<div style="font-size:13px;font-weight:700;color:var(--text2);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:16px">4. Personal y equipos</div>
+  ${_htmlPlanillaCap()}
   <div id="ci-personal-lista">${CONST_STATE.personal.map((p,i)=>renderFilaPersonal(p,i)).join('')}</div>
   <button onclick="agregarPersonal()" class="btn btn-secondary btn-sm" style="margin-bottom:20px">+ Agregar persona</button>
   <div style="font-size:12px;font-weight:700;color:var(--text2);margin-bottom:8px;text-transform:uppercase">Vehículos / Equipos</div>
@@ -9055,6 +9161,7 @@ function generarHTMLConstancia() {
 
     ${tipos.length?`<div class="seccion"><h2>2. Tipo de visita</h2><div>${tipos.map(t=>`<span class="tag">✓ ${t}</span>`).join('')}</div></div>`:''}
     ${frentes.length?`<div class="seccion"><h2>Frentes de trabajo</h2><div>${frentes.map(f=>`<span class="tag">📍 ${f}</span>`).join('')}</div></div>`:''}
+    ${CONST_STATE.datos.capacitacion?.origen_id?`<div class="seccion"><h2>Capacitación</h2><p>${escHtml(_textoPlanillaCap(CONST_STATE.datos.capacitacion))}</p></div>`:''}
     ${CONST_STATE.personal.length?`<div class="seccion"><h2>3. Personal presente</h2><table><tr><th>Nombre y apellido</th><th>Función / cargo</th><th>Habilitación</th><th>Estado</th></tr>${CONST_STATE.personal.map(p=>`<tr><td>${p.nombre_apellido||'—'}</td><td>${p.funcion_cargo||'—'}</td><td>${p.habilitacion||'—'}</td><td>${p.estado_habilitacion||'—'}</td></tr>`).join('')}</table></div>`:''}
     ${actividades.length?`<div class="seccion"><h2>4. Actividades realizadas</h2><div>${actividades.map(a=>`<span class="tag">✓ ${a}</span>`).join('')}</div></div>`:''}
     ${(CONST_STATE.acciones.verificaciones||CONST_STATE.acciones.indicaciones||CONST_STATE.acciones.charla||CONST_STATE.acciones.documentacion)?`<div class="seccion"><h2>5. Acciones del asesor</h2><table>${CONST_STATE.acciones.verificaciones?`<tr><th>Verificaciones</th><td>${CONST_STATE.acciones.verificaciones}</td></tr>`:''} ${CONST_STATE.acciones.indicaciones?`<tr><th>Indicaciones</th><td>${CONST_STATE.acciones.indicaciones}</td></tr>`:''} ${CONST_STATE.acciones.charla?`<tr><th>Charla / capacitación</th><td>${CONST_STATE.acciones.charla}</td></tr>`:''} ${CONST_STATE.acciones.documentacion?`<tr><th>Documentación revisada</th><td>${CONST_STATE.acciones.documentacion}</td></tr>`:''}</table></div>`:''}
@@ -9155,6 +9262,7 @@ async function sincronizarTodoPendiente() {
   if (typeof procesarVisitasPendientes === 'function') await procesarVisitasPendientes();
   if (window.Planillas) await Planillas.sincronizarPendientes();
   if (window.Viajes) await Viajes.sincronizarPendientes();
+  await procesarPlanillasCapPendientes();
   // Avisa al servidor que esta tablet sincronizó, para que el admin vea
   // "última sincronización" del técnico en el panel de equipo.
   try { await api('/config/sync-ping', {method:'POST'}); } catch {}

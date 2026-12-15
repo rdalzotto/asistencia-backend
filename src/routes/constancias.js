@@ -19,6 +19,8 @@ for (const sql of [
   // de trabajo, y el peligro del que sale un desvío (15/12/2026, FSC).
   'ALTER TABLE public.constancia_selecciones ADD COLUMN IF NOT EXISTS verificacion JSONB',
   'ALTER TABLE public.constancia_desvios ADD COLUMN IF NOT EXISTS peligro_ref TEXT',
+  // Capacitación del Sistema de Gestión creada con la foto de la planilla de asistencia.
+  'ALTER TABLE public.constancias ADD COLUMN IF NOT EXISTS capacitacion JSONB',
 ]) db.query(sql).catch((e) => console.error('[CONST] no se pudo asegurar la valoración del desvío:', e.message));
 function riesgoDesvio(d) {
   const r = Riesgo5x5.evaluar(d.probabilidad, d.severidad_valor);
@@ -528,6 +530,10 @@ router.post('/:id/guardar-completo', auth, async (req, res) => {
       const gpsLng  = datos.gps_lng  != null && datos.gps_lng  !== '' ? parseFloat(datos.gps_lng)  : null;
       await db.query(`UPDATE public.constancias SET establecimiento_sector=COALESCE($1,establecimiento_sector), hora_inicio=COALESCE($2,hora_inicio), hora_fin=COALESCE($3,hora_fin), gps_lat=COALESCE($4,gps_lat), gps_lng=COALESCE($5,gps_lng), observaciones_generales=COALESCE($6,observaciones_generales), estado=COALESCE($7,estado), actualizado_en=NOW() WHERE id=$8 AND empleador_id=$9`,
         [datos.establecimiento_sector||null, horaIni, horaFin, gpsLat, gpsLng, datos.observaciones_generales||null, datos.estado||null, req.params.id, req.user.empleadorId]);
+      if (datos.capacitacion && typeof datos.capacitacion === 'object') {
+        const cap = JSON.stringify(datos.capacitacion);
+        if (cap.length <= 5000) await db.query(`UPDATE public.constancias SET capacitacion=$1 WHERE id=$2 AND empleador_id=$3`, [cap, req.params.id, req.user.empleadorId]);
+      }
     }
     if (selecciones) {
       for (const [categoria, items] of Object.entries(selecciones)) {
