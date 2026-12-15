@@ -7291,7 +7291,7 @@ function cargarDatosConstanciaExistente(c) {
   // Guardar destino_id y logo del cliente (vienen del JOIN con destinos_externos)
   if (c.destino_id) CONST_STATE.destinoId = c.destino_id;
   if (c.cliente_logo_url) CONST_STATE.logoCliente = c.cliente_logo_url;
-  if (c.selecciones) c.selecciones.forEach(s => { if (!CONST_STATE.selecciones[s.categoria]) CONST_STATE.selecciones[s.categoria]=[]; CONST_STATE.selecciones[s.categoria].push({item_id:s.item_id,texto_libre:s.texto_libre,nivel_riesgo:s.nivel_riesgo,normativa_frente:s.normativa_frente}); });
+  if (c.selecciones) c.selecciones.forEach(s => { if (!CONST_STATE.selecciones[s.categoria]) CONST_STATE.selecciones[s.categoria]=[]; CONST_STATE.selecciones[s.categoria].push({item_id:s.item_id,texto_libre:s.texto_libre,nivel_riesgo:s.nivel_riesgo,normativa_frente:s.normativa_frente,verificacion:s.verificacion||null}); });
   if (c.personal?.length) CONST_STATE.personal = c.personal;
   if (c.equipos?.length) CONST_STATE.equipos = c.equipos;
   if (c.acciones) CONST_STATE.acciones = {...c.acciones};
@@ -7495,6 +7495,7 @@ function perfilDeLugar(lista, destinoId, lugar) {
   if (!est || !Array.isArray(est.actividades) || !est.actividades.length) return null;
   return {
     nombre: est.destino_nombre,
+    destinoId: est.destino_id,
     actividades: est.actividades,
     certificacion: est.certificacionEstandar ? est.certificacionEstandar + (est.certificacionEstado === 'CERTIFICADO' ? ' (certificado)' : ' (en proceso)') : null,
   };
@@ -7507,6 +7508,144 @@ async function _cargarPerfilConstancia(clave) {
   CONST_STATE._perfil = perfilDeLugar(cache?.establecimientos, CONST_STATE.destinoId, CONST_STATE.datos?.establecimiento_sector);
   CONST_STATE._perfilListo = true;
   if (CONST_PASOS[CONST_STATE.pasoActual]?.id === 'tipo') renderConstanciaPaso();
+  if (CONST_STATE._perfil?.destinoId) _cargarPeligrosConstancia(clave, CONST_STATE._perfil.destinoId);
+}
+
+// ── Tareas, peligros y controles de EXIT Riesgos (FSC, 15/12/2026) ──────────
+// Para cada actividad del establecimiento, el técnico elige las tareas que vio
+// y verifica sus controles: cumple / no cumple / no aplica. Lo que no cumple
+// pasa a Desvíos atado al peligro. Si el establecimiento no tiene análisis en
+// EXIT Riesgos, se usa la biblioteca (preliminar). Copia en la tablet para
+// usarla sin señal.
+async function _cargarPeligrosConstancia(clave, destinoId) {
+  const k = 'riesgos_peligros_' + destinoId;
+  let datos = null;
+  if (navigator.onLine) {
+    try { datos = await api('/riesgos/destinos/' + destinoId + '/peligros'); await ARStorage.set(k, datos); } catch (e) { /* se usa la copia */ }
+  }
+  if (!datos) { try { datos = await ARStorage.get(k); } catch (e) { /* sin copia */ } }
+  if (CONST_STATE._perfilClave !== clave) return;
+  CONST_STATE._peligros = datos && Array.isArray(datos.etapas) && datos.etapas.length ? datos : null;
+  if (CONST_PASOS[CONST_STATE.pasoActual]?.id === 'tipo') renderConstanciaPaso();
+}
+function _etapasDeActividad(codigo) {
+  const d = CONST_STATE._peligros;
+  if (!d) return [];
+  // El análisis del establecimiento se muestra entero; la biblioteca, por actividad (y las comunes).
+  if (d.fuente !== 'BIBLIOTECA') return d.etapas;
+  return d.etapas.filter(e => !e.actividades?.length || e.actividades.includes(codigo));
+}
+function _buscarTarea(ref) {
+  for (const e of (CONST_STATE._peligros?.etapas || [])) { const t = e.tareas.find(x => x.ref === ref); if (t) return { etapa: e, tarea: t }; }
+  return null;
+}
+function _selFrenteLibre(texto) {
+  return (CONST_STATE.selecciones.frente_trabajo || []).find(s => !s.item_id && s.texto_libre === texto);
+}
+function toggleTareaVerificada(el) {
+  const sel = _selFrenteLibre(el.dataset.txt); const x = _buscarTarea(el.dataset.tarea);
+  if (!sel || !x) return;
+  const d = CONST_STATE._peligros;
+  sel.verificacion = sel.verificacion || { fuente: d.fuente, analisis: d.analisis?.nombre || null, tareas: [] };
+  const i = sel.verificacion.tareas.findIndex(t => t.ref === x.tarea.ref);
+  if (i >= 0) sel.verificacion.tareas.splice(i, 1);
+  else sel.verificacion.tareas.push({ ref: x.tarea.ref, nombre: x.tarea.nombre, etapa: x.etapa.nombre, controles: {}, nuevos: [] });
+  renderConstanciaPaso();
+}
+function marcarControlVerificado(el) {
+  const sel = _selFrenteLibre(el.dataset.txt);
+  const t = sel?.verificacion?.tareas.find(x => x.ref === el.dataset.tarea);
+  if (!t) return;
+  const x = _buscarTarea(t.ref);
+  const p = x?.tarea.peligros.find(y => y.ref === el.dataset.peligro);
+  const c = p?.controles.find(y => y.ref === el.dataset.control);
+  if (!c) return;
+  if (t.controles[c.ref]?.r === el.dataset.v) delete t.controles[c.ref];
+  else t.controles[c.ref] = { r: el.dataset.v, peligro: p.nombre, peligro_ref: p.ref, control: c.descripcion };
+  renderConstanciaPaso();
+}
+function agregarPeligroNoPrevisto(el) {
+  const sel = _selFrenteLibre(el.dataset.txt);
+  const t = sel?.verificacion?.tareas.find(x => x.ref === el.dataset.tarea);
+  const inp = document.getElementById(el.dataset.input);
+  const txt = (inp?.value || '').trim();
+  if (!t || !txt) return;
+  t.nuevos.push(txt.slice(0, 300));
+  renderConstanciaPaso();
+}
+function quitarPeligroNoPrevisto(el) {
+  const sel = _selFrenteLibre(el.dataset.txt);
+  const t = sel?.verificacion?.tareas.find(x => x.ref === el.dataset.tarea);
+  if (t) { t.nuevos.splice(Number(el.dataset.i), 1); renderConstanciaPaso(); }
+}
+function desvioDesdePeligro(el) {
+  const x = _buscarTarea(el.dataset.tarea);
+  const p = x?.tarea.peligros.find(y => y.ref === el.dataset.peligro);
+  const sel = _selFrenteLibre(el.dataset.txt);
+  const t = sel?.verificacion?.tareas.find(y => y.ref === el.dataset.tarea);
+  if (!p || !t) return;
+  const ref = p.ref + '|' + x.tarea.ref;
+  if (CONST_STATE.desvios.some(d => d.peligro_ref === ref)) return toast('Ese desvío ya está en Desvíos', 'info');
+  const fallan = p.controles.filter(c => t.controles[c.ref]?.r === 'no_cumple').map(c => c.descripcion);
+  const val = p.valoracion?.nivel ? ' Valoración en el análisis: ' + p.valoracion.nivel + (p.valoracion.puntaje != null ? ' (' + p.valoracion.puntaje + ')' : '') + '.' : '';
+  CONST_STATE.desvios.push({ titulo: p.nombre + ' — ' + x.tarea.nombre, severidad: 'MEDIA', probabilidad: null, severidad_valor: null, puntaje: null, nivel_riesgo: null,
+    estado: 'pendiente', normativa_incumplida: (p.normas || []).join('; '),
+    descripcion: (el.dataset.txt + ' · ' + x.etapa.nombre + '. Controles que no se cumplen: ' + fallan.join('; ') + '.' + val).slice(0, 2000),
+    accion_correctiva: fallan.join('; ').slice(0, 2000), plazo: '', foto_1: null, foto_2: null, peligro_ref: ref });
+  guardarConstanciaTrasAccion();
+  toast('Pasado a Desvíos ✓ — valorá el riesgo y el plazo en ese paso', 'success');
+  renderConstanciaPaso();
+}
+function _resumenVerificacion(v) {
+  if (!v?.tareas?.length) return '';
+  return ' · Verificado: ' + v.tareas.map(t => {
+    const r = Object.values(t.controles || {});
+    const no = r.filter(x => x.r === 'no_cumple').length, si = r.filter(x => x.r === 'cumple').length;
+    return t.nombre + ' (' + si + ' controles cumplen' + (no ? ', ' + no + ' no cumplen' : '') + (t.nuevos?.length ? ', ' + t.nuevos.length + ' peligro(s) no previsto(s)' : '') + ')';
+  }).join('; ') + (v.fuente === 'BIBLIOTECA' ? ' [biblioteca preliminar]' : '');
+}
+function _htmlVerificacion(a, sel) {
+  const d = CONST_STATE._peligros;
+  if (!d) return '';
+  const etapas = _etapasDeActividad(a.codigo);
+  if (!etapas.length) return '';
+  const txt = escHtml(a.nombre);
+  const v = sel.verificacion?.tareas || [];
+  const elegidas = new Set(v.map(t => t.ref));
+  const boton = (activo, color) => `background:${activo ? color : 'var(--bg)'};color:${activo ? '#0f1923' : 'var(--text2)'};border:1px solid ${activo ? color : 'var(--border)'};border-radius:6px;padding:4px 8px;font-size:12px;cursor:pointer`;
+  let h = `<details ${v.length ? 'open' : ''} style="margin-top:8px"><summary style="cursor:pointer;font-size:12px;color:var(--accent)">🔍 Tareas y peligros${v.length ? ' (' + v.length + ' verificada' + (v.length > 1 ? 's' : '') + ')' : ''}</summary>`
+    + `<div style="font-size:11px;color:var(--text3);margin:6px 0">${d.fuente === 'BIBLIOTECA' ? 'Biblioteca de EXIT Riesgos (preliminar: este establecimiento todavía no tiene su análisis de riesgos).' : 'Análisis de riesgos: ' + escHtml(d.analisis?.nombre || '')}</div>`;
+  for (const e of etapas) {
+    h += `<div style="font-size:11px;font-weight:700;color:var(--text2);margin-top:6px">${escHtml(e.nombre)}</div><div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px">`
+      + e.tareas.map(t => `<button data-txt="${txt}" data-tarea="${escHtml(t.ref)}" onclick="toggleTareaVerificada(this)" style="${boton(elegidas.has(t.ref), 'var(--accent)')}">${escHtml(t.nombre)}</button>`).join('') + '</div>';
+  }
+  v.forEach((tv, ti) => {
+    const x = _buscarTarea(tv.ref);
+    if (!x) return;
+    h += `<div style="border:1px solid var(--border);border-radius:8px;padding:8px;margin-top:8px"><div style="font-size:13px;font-weight:700">${escHtml(x.tarea.nombre)}</div>`
+      + (x.tarea.puestos?.length ? `<div style="font-size:11px;color:var(--text3)">Puestos: ${escHtml(x.tarea.puestos.join(', '))}</div>` : '');
+    for (const p of x.tarea.peligros) {
+      const hayNo = p.controles.some(c => tv.controles[c.ref]?.r === 'no_cumple');
+      const yaDesvio = CONST_STATE.desvios.some(dv => dv.peligro_ref === p.ref + '|' + x.tarea.ref);
+      h += `<div style="margin-top:8px;padding-top:6px;border-top:1px dashed var(--border)"><div style="font-size:12px;font-weight:600">⚠ ${escHtml(p.nombre)}${p.valoracion?.nivel ? ` <small style="color:var(--text3)">· ${escHtml(p.valoracion.nivel)}</small>` : ''}</div>`
+        + (p.consecuencia ? `<div style="font-size:11px;color:var(--text3)">${escHtml(p.consecuencia)}</div>` : '');
+      for (const c of p.controles) {
+        const r = tv.controles[c.ref]?.r;
+        const dat = `data-txt="${txt}" data-tarea="${escHtml(x.tarea.ref)}" data-peligro="${escHtml(p.ref)}" data-control="${escHtml(c.ref)}" onclick="marcarControlVerificado(this)"`;
+        h += `<div style="display:flex;gap:6px;align-items:center;margin-top:4px"><span style="flex:1;font-size:12px">${escHtml(c.descripcion)}</span>`
+          + `<button ${dat} data-v="cumple" style="${boton(r === 'cumple', 'var(--green)')}">✓</button>`
+          + `<button ${dat} data-v="no_cumple" style="${boton(r === 'no_cumple', 'var(--red)')}">✗</button>`
+          + `<button ${dat} data-v="na" style="${boton(r === 'na', 'var(--text3)')}">N/A</button></div>`;
+      }
+      if (hayNo) h += yaDesvio ? `<div style="font-size:11px;color:var(--green);margin-top:4px">Desvío cargado ✓</div>`
+        : `<button data-txt="${txt}" data-tarea="${escHtml(x.tarea.ref)}" data-peligro="${escHtml(p.ref)}" onclick="desvioDesdePeligro(this)" style="margin-top:6px;${boton(false, 'var(--red)')};color:var(--red);border-color:var(--red)">➕ Pasar a Desvíos</button>`;
+      h += '</div>';
+    }
+    const idIn = 'pnp-' + ti + '-' + Math.abs([...a.nombre].reduce((s, ch) => (s * 31 + ch.charCodeAt(0)) | 0, 7));
+    h += (tv.nuevos || []).map((n, i) => `<div style="font-size:12px;margin-top:6px">🆕 ${escHtml(n)} <button data-txt="${txt}" data-tarea="${escHtml(tv.ref)}" data-i="${i}" onclick="quitarPeligroNoPrevisto(this)" style="background:none;border:none;color:var(--red);cursor:pointer">✕</button></div>`).join('')
+      + `<div style="display:flex;gap:6px;margin-top:8px"><input id="${idIn}" placeholder="Peligro no previsto en el análisis" style="flex:1;background:var(--bg);border:1px solid var(--border);border-radius:6px;color:var(--text);padding:6px;font-size:12px"><button data-txt="${txt}" data-tarea="${escHtml(tv.ref)}" data-input="${idIn}" onclick="agregarPeligroNoPrevisto(this)" style="${boton(false, 'var(--accent)')}">Agregar</button></div></div>`;
+  });
+  return h + '</details>';
 }
 function toggleFrenteLibre(texto, checked) {
   const lista = CONST_STATE.selecciones.frente_trabajo = CONST_STATE.selecciones.frente_trabajo || [];
@@ -7532,7 +7671,7 @@ function _htmlFrentesConstancia(frentes, sF) {
     const sel = sF.find(s => !s.item_id && s.texto_libre === a.nombre);
     const quien = [a.propia && 'personal propio', a.contratista && 'contratistas', a.tercero && 'tercero'].filter(Boolean).join(' y ');
     const txt = escHtml(a.nombre);
-    return `<div style="background:var(--bg3);border-radius:8px;padding:10px;margin-bottom:8px"><label style="display:flex;align-items:center;gap:10px;cursor:pointer"><input type="checkbox" data-txt="${txt}" ${sel ? 'checked' : ''} onchange="toggleFrenteLibre(this.dataset.txt,this.checked);renderConstanciaPaso()" style="width:16px;height:16px;accent-color:var(--accent)"><span style="font-size:13px;flex:1">${txt}<small style="display:block;color:var(--text3)">${escHtml(a.rubro || '')}${quien ? ' · ' + escHtml(quien) : ''}</small></span></label>${sel ? `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px"><select data-txt="${txt}" onchange="actualizarFrenteLibreExtra(this,'nivel_riesgo',this.value)" style="${estilo}"><option value="">Nivel riesgo</option>${[['Riesgo bajo','🟢 Bajo'],['Riesgo medio','🟡 Medio'],['Riesgo alto','🟠 Alto'],['Riesgo crítico','⛔ Crítico']].map(([v,t]) => `<option value="${v}" ${sel.nivel_riesgo === v ? 'selected' : ''}>${t}</option>`).join('')}</select><input type="text" data-txt="${txt}" placeholder="Normativa..." value="${escHtml(sel.normativa_frente || '')}" onchange="actualizarFrenteLibreExtra(this,'normativa_frente',this.value)" style="${estilo}"></div>` : ''}</div>`;
+    return `<div style="background:var(--bg3);border-radius:8px;padding:10px;margin-bottom:8px"><label style="display:flex;align-items:center;gap:10px;cursor:pointer"><input type="checkbox" data-txt="${txt}" ${sel ? 'checked' : ''} onchange="toggleFrenteLibre(this.dataset.txt,this.checked);renderConstanciaPaso()" style="width:16px;height:16px;accent-color:var(--accent)"><span style="font-size:13px;flex:1">${txt}<small style="display:block;color:var(--text3)">${escHtml(a.rubro || '')}${quien ? ' · ' + escHtml(quien) : ''}</small></span></label>${sel ? `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px"><select data-txt="${txt}" onchange="actualizarFrenteLibreExtra(this,'nivel_riesgo',this.value)" style="${estilo}"><option value="">Nivel riesgo</option>${[['Riesgo bajo','🟢 Bajo'],['Riesgo medio','🟡 Medio'],['Riesgo alto','🟠 Alto'],['Riesgo crítico','⛔ Crítico']].map(([v,t]) => `<option value="${v}" ${sel.nivel_riesgo === v ? 'selected' : ''}>${t}</option>`).join('')}</select><input type="text" data-txt="${txt}" placeholder="Normativa..." value="${escHtml(sel.normativa_frente || '')}" onchange="actualizarFrenteLibreExtra(this,'normativa_frente',this.value)" style="${estilo}"></div>${_htmlVerificacion(a, sel)}` : ''}</div>`;
   }).join('');
   const abiertos = sF.some(s => s.item_id);
   return `<div style="font-size:12px;color:var(--text2);margin-bottom:8px">Actividades de <b>${escHtml(perfil.nombre)}</b>${perfil.certificacion ? ' · ' + escHtml(perfil.certificacion) : ''}</div>${filas}`
@@ -8850,7 +8989,7 @@ function generarHTMLConstancia() {
   const tipos = getTextos('tipo_visita');
   const frentes = (CONST_STATE.selecciones.frente_trabajo||[]).map(s => {
     const item = (CONST_STATE.itemsMenu.frente_trabajo||[]).find(i=>i.id==s.item_id);
-    return (item ? item.texto : s.texto_libre||'') + (s.nivel_riesgo?' [Riesgo '+((window.Riesgo5x5&&window.Riesgo5x5.nivelDeFrente(s.nivel_riesgo))?window.Riesgo5x5.nivelDeFrente(s.nivel_riesgo).nombre.toLowerCase():s.nivel_riesgo)+']':'') + (s.normativa_frente?' — '+s.normativa_frente:'');
+    return (item ? item.texto : s.texto_libre||'') + _resumenVerificacion(s.verificacion) + (s.nivel_riesgo?' [Riesgo '+((window.Riesgo5x5&&window.Riesgo5x5.nivelDeFrente(s.nivel_riesgo))?window.Riesgo5x5.nivelDeFrente(s.nivel_riesgo).nombre.toLowerCase():s.nivel_riesgo)+']':'') + (s.normativa_frente?' — '+s.normativa_frente:'');
   }).filter(Boolean);
   const actividades = getTextos('actividad');
   const normativas = getTextos('normativa');

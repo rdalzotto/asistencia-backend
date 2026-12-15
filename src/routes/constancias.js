@@ -15,11 +15,22 @@ for (const sql of [
   'ALTER TABLE public.constancia_desvios ADD COLUMN IF NOT EXISTS severidad_valor INTEGER',
   'ALTER TABLE public.constancia_desvios ADD COLUMN IF NOT EXISTS puntaje INTEGER',
   'ALTER TABLE public.constancia_desvios ADD COLUMN IF NOT EXISTS nivel_riesgo TEXT',
+  // Verificación de tareas, peligros y controles de EXIT Riesgos en cada frente
+  // de trabajo, y el peligro del que sale un desvío (15/12/2026, FSC).
+  'ALTER TABLE public.constancia_selecciones ADD COLUMN IF NOT EXISTS verificacion JSONB',
+  'ALTER TABLE public.constancia_desvios ADD COLUMN IF NOT EXISTS peligro_ref TEXT',
 ]) db.query(sql).catch((e) => console.error('[CONST] no se pudo asegurar la valoración del desvío:', e.message));
 function riesgoDesvio(d) {
   const r = Riesgo5x5.evaluar(d.probabilidad, d.severidad_valor);
   if (!r) return { probabilidad: null, severidad_valor: null, puntaje: null, nivel_riesgo: null, severidad: d.severidad || 'MEDIA' };
   return { probabilidad: Number(d.probabilidad), severidad_valor: Number(d.severidad_valor), puntaje: r.puntaje, nivel_riesgo: r.nivel.codigo, severidad: Riesgo5x5.severidadAnterior(r.nivel.codigo) };
+}
+
+// Verificación de un frente: se guarda tal cual (la arma la tablet), con tope de tamaño.
+function verificacionJson(s) {
+  if (!s || !s.verificacion || typeof s.verificacion !== 'object') return null;
+  const j = JSON.stringify(s.verificacion);
+  return j.length <= 200000 ? j : null;
 }
 
 db.query('ALTER TABLE public.destinos_externos ADD COLUMN IF NOT EXISTS logo_url TEXT')
@@ -380,8 +391,8 @@ router.post('/:id/selecciones', auth, async (req, res) => {
     await db.query(`DELETE FROM public.constancia_selecciones WHERE constancia_id = $1 AND categoria = $2`, [req.params.id, categoria]);
     if (selecciones && selecciones.length) {
       for (const s of selecciones) {
-        await db.query(`INSERT INTO public.constancia_selecciones (constancia_id, categoria, item_id, texto_libre, nivel_riesgo, normativa_frente) VALUES ($1,$2,$3,$4,$5,$6)`,
-          [req.params.id, categoria, s.item_id || null, s.texto_libre || null, s.nivel_riesgo || null, s.normativa_frente || null]);
+        await db.query(`INSERT INTO public.constancia_selecciones (constancia_id, categoria, item_id, texto_libre, nivel_riesgo, normativa_frente, verificacion) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+          [req.params.id, categoria, s.item_id || null, s.texto_libre || null, s.nivel_riesgo || null, s.normativa_frente || null, verificacionJson(s)]);
       }
     }
     res.json({ ok: true });
@@ -439,8 +450,8 @@ router.post('/:id/desvios', auth, async (req, res) => {
       for (let i = 0; i < desvios.length; i++) {
         const d = desvios[i];
         if (!d.titulo) continue;
-        await db.query(`INSERT INTO public.constancia_desvios (constancia_id, numero, titulo, severidad, estado, normativa_incumplida, descripcion, accion_correctiva, plazo, foto_1, foto_2, probabilidad, severidad_valor, puntaje, nivel_riesgo) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
-          [req.params.id, i+1, d.titulo, riesgoDesvio(d).severidad, d.estado||'pendiente', d.normativa_incumplida||null, d.descripcion||null, d.accion_correctiva||null, d.plazo||null, d.foto_1||null, d.foto_2||null, riesgoDesvio(d).probabilidad, riesgoDesvio(d).severidad_valor, riesgoDesvio(d).puntaje, riesgoDesvio(d).nivel_riesgo]);
+        await db.query(`INSERT INTO public.constancia_desvios (constancia_id, numero, titulo, severidad, estado, normativa_incumplida, descripcion, accion_correctiva, plazo, foto_1, foto_2, probabilidad, severidad_valor, puntaje, nivel_riesgo, peligro_ref) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+          [req.params.id, i+1, d.titulo, riesgoDesvio(d).severidad, d.estado||'pendiente', d.normativa_incumplida||null, d.descripcion||null, d.accion_correctiva||null, d.plazo||null, d.foto_1||null, d.foto_2||null, riesgoDesvio(d).probabilidad, riesgoDesvio(d).severidad_valor, riesgoDesvio(d).puntaje, riesgoDesvio(d).nivel_riesgo, d.peligro_ref ? String(d.peligro_ref).slice(0, 200) : null]);
       }
     }
     res.json({ ok: true });
@@ -522,8 +533,8 @@ router.post('/:id/guardar-completo', auth, async (req, res) => {
       for (const [categoria, items] of Object.entries(selecciones)) {
         await db.query(`DELETE FROM public.constancia_selecciones WHERE constancia_id=$1 AND categoria=$2`, [req.params.id, categoria]);
         for (const s of items) {
-          await db.query(`INSERT INTO public.constancia_selecciones (constancia_id,categoria,item_id,texto_libre,nivel_riesgo,normativa_frente) VALUES ($1,$2,$3,$4,$5,$6)`,
-            [req.params.id, categoria, s.item_id||null, s.texto_libre||null, s.nivel_riesgo||null, s.normativa_frente||null]);
+          await db.query(`INSERT INTO public.constancia_selecciones (constancia_id,categoria,item_id,texto_libre,nivel_riesgo,normativa_frente,verificacion) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+            [req.params.id, categoria, s.item_id||null, s.texto_libre||null, s.nivel_riesgo||null, s.normativa_frente||null, verificacionJson(s)]);
         }
       }
     }
@@ -553,8 +564,8 @@ router.post('/:id/guardar-completo', auth, async (req, res) => {
       for (let i=0; i<desvios.length; i++) {
         const d = desvios[i];
         if (!d.titulo) continue;
-        await db.query(`INSERT INTO public.constancia_desvios (constancia_id,numero,titulo,severidad,estado,normativa_incumplida,descripcion,accion_correctiva,plazo,foto_1,foto_2,probabilidad,severidad_valor,puntaje,nivel_riesgo) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
-          [req.params.id, i+1, d.titulo, riesgoDesvio(d).severidad, d.estado||'pendiente', d.normativa_incumplida||null, d.descripcion||null, d.accion_correctiva||null, d.plazo||null, d.foto_1||null, d.foto_2||null, riesgoDesvio(d).probabilidad, riesgoDesvio(d).severidad_valor, riesgoDesvio(d).puntaje, riesgoDesvio(d).nivel_riesgo]);
+        await db.query(`INSERT INTO public.constancia_desvios (constancia_id,numero,titulo,severidad,estado,normativa_incumplida,descripcion,accion_correctiva,plazo,foto_1,foto_2,probabilidad,severidad_valor,puntaje,nivel_riesgo,peligro_ref) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+          [req.params.id, i+1, d.titulo, riesgoDesvio(d).severidad, d.estado||'pendiente', d.normativa_incumplida||null, d.descripcion||null, d.accion_correctiva||null, d.plazo||null, d.foto_1||null, d.foto_2||null, riesgoDesvio(d).probabilidad, riesgoDesvio(d).severidad_valor, riesgoDesvio(d).puntaje, riesgoDesvio(d).nivel_riesgo, d.peligro_ref ? String(d.peligro_ref).slice(0, 200) : null]);
       }
     }
     res.json({ ok: true });
