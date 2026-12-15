@@ -524,11 +524,33 @@ router.patch('/:id', auth, async (req, res) => {
 
 // ── DELETE /visitas/:id ───────────────────────────────────────
 router.delete('/:id', auth, async (req, res) => {
+  const p = [req.params.id, req.user.empleadorId];
+  let client;
   try {
-    await db.query(`DELETE FROM public.visitas WHERE id = $1 AND empleador_id = $2`,
-      [req.params.id, req.user.empleadorId]);
+    client = await db.connect();
+    await client.query('BEGIN');
+    const { rows: [activa] } = await client.query(
+      `SELECT numero_informe FROM public.constancias
+        WHERE visita_id = $1 AND empleador_id = $2 AND eliminada_en IS NULL LIMIT 1`, p);
+    if (activa) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: `Esta visita tiene la constancia ${activa.numero_informe}. Eliminá primero la constancia (Visitas › Ver constancias).` });
+    }
+    // Las constancias ya eliminadas quedan archivadas pero sueltas: si siguen
+    // atadas a la visita, la base no deja borrarla (15/12/2026, visita 44).
+    await client.query(
+      `UPDATE public.constancias
+          SET visita_id = NULL, eliminada_motivo = concat_ws(' · ', eliminada_motivo, 'era de la visita ' || visita_id)
+        WHERE visita_id = $1 AND empleador_id = $2 AND eliminada_en IS NOT NULL`, p);
+    await client.query(`DELETE FROM public.visitas WHERE id = $1 AND empleador_id = $2`, p);
+    await client.query('COMMIT');
     res.json({ ok: true });
-  } catch (e) { res.status(500).json({ error: 'Error interno' }); }
+  } catch (e) {
+    if (client) await client.query('ROLLBACK').catch(() => {});
+    console.error('[VISITAS DELETE]', e.code || '', e.table || '', e.message);
+    if (e.code === '23503') return res.status(409).json({ error: `No se puede eliminar: la visita tiene datos cargados (${e.table || 'otros registros'}).` });
+    res.status(500).json({ error: 'Error interno' });
+  } finally { if (client) client.release(); }
 });
 
 // ── PATCH /visitas/:id/marcar-visto ────────────────────────────
