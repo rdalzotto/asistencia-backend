@@ -40,6 +40,30 @@ router.delete('/:id', auth, soloAdmin, async (req, res) => {
   } catch (e) { res.status(500).json({ error: 'Error interno' }); }
 });
 
+// ── GET /recursos/quitados · POST /recursos/:id/recuperar ─────
+// Quitar un recurso no lo borra (activo = FALSE): se puede recuperar con su
+// checklist y su historial (16/12/2026).
+router.get('/quitados', auth, soloAdmin, async (req, res) => {
+  try {
+    const { rows } = await db.query(
+      `SELECT id, nombre, tipo FROM public.recursos WHERE empleador_id = $1 AND activo = FALSE ORDER BY nombre`,
+      [req.user.empleadorId]
+    );
+    res.json(rows);
+  } catch (e) { res.status(500).json({ error: 'Error interno' }); }
+});
+
+router.post('/:id/recuperar', auth, soloAdmin, async (req, res) => {
+  try {
+    const { rows: [r] } = await db.query(
+      `UPDATE public.recursos SET activo = TRUE WHERE id = $1 AND empleador_id = $2 RETURNING *`,
+      [req.params.id, req.user.empleadorId]
+    );
+    if (!r) return res.status(404).json({ error: 'Recurso no encontrado' });
+    res.json(r);
+  } catch (e) { res.status(500).json({ error: 'Error interno' }); }
+});
+
 // ── GET /recursos/:id/checklist ───────────────────────────────
 router.get('/:id/checklist', auth, async (req, res) => {
   try {

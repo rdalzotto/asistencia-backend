@@ -484,6 +484,7 @@ body{font-family:var(--font);background:var(--bg);color:var(--text);min-height:1
       <div class="card">
         <div class="card-title">🔧 Recursos compartidos</div>
         <div id="lista-recursos-admin" style="margin-bottom:12px"></div>
+        <div id="lista-recursos-quitados"></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn btn-secondary btn-sm" onclick="abrirModalNuevoRecurso()">+ Agregar recurso</button>
           <button class="btn btn-secondary btn-sm" onclick="document.getElementById('import-recursos-input').click()">📥 Importar Excel</button>
@@ -605,7 +606,7 @@ body{font-family:var(--font);background:var(--bg);color:var(--text);min-height:1
   </div>
 
   <!-- MODAL NUEVO RECURSO -->
-  <div class="modal-overlay" id="modal-nuevo-recurso">
+  <div class="modal-overlay" id="modal-nuevo-recurso" style="z-index:500">
     <div class="modal" style="max-height:90vh;overflow-y:auto">
       <div class="modal-handle"></div>
       <div class="modal-title">Nuevo recurso compartido</div>
@@ -915,7 +916,7 @@ body{font-family:var(--font);background:var(--bg);color:var(--text);min-height:1
       </div>
       <div id="vis-acompanantes-lista"></div>
     </div>
-    <div class="form-group"><label>Recursos necesarios (opcional)</label><div style="font-size:11px;color:var(--text3);margin-top:-10px;margin-bottom:10px">🟢 Disponible = libre ahora · 🔴 En uso = reservado en este momento</div><div id="vis-recursos-checks" style="background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius-sm);padding:6px;max-height:240px;overflow-y:auto"><p style="color:var(--text3);font-size:13px">Cargando recursos...</p></div></div>
+    <div class="form-group"><label>Recursos necesarios (opcional)</label><div style="font-size:11px;color:var(--text3);margin-top:-10px;margin-bottom:10px">🟢 Disponible = libre ahora · 🔴 En uso = reservado en este momento</div><div id="vis-recursos-checks" style="background:var(--bg3);border:1px solid var(--border);border-radius:var(--radius-sm);padding:6px;max-height:240px;overflow-y:auto"><p style="color:var(--text3);font-size:13px">Cargando recursos...</p></div><div id="vis-recursos-admin" style="margin-top:8px"></div></div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
       <div class="form-group"><label>Km estimados</label><input type="number" id="vis-km-est" placeholder="0" min="0" step="0.1"></div>
       <div class="form-group"><label>Viático estimado $</label><input type="number" id="vis-viatico-est" placeholder="0" min="0"></div>
@@ -4530,6 +4531,7 @@ async function cargarMisMovsAdmin() {
 let _cargandoRecursos = false;
 async function cargarRecursosAdmin() {
   if (_cargandoRecursos) return;
+  cargarRecursosQuitados();
   _cargandoRecursos = true;
   const cont = document.getElementById('lista-recursos-admin');
   if (!cont) { _cargandoRecursos = false; return; }
@@ -4699,8 +4701,9 @@ function abrirModalNuevoRecurso() {
   document.getElementById('rec-desc').value='';
   document.getElementById('rec-accesorios').value='';
   document.getElementById('rec-checklist-nuevo').value='';
-  _checklistNuevoRecurso = [...CHECKLIST_PLANTILLAS.vehiculo];
-  renderizarChecklistNuevo();
+  // Desde una visita lo más común es un equipo; desde Recursos, un vehículo.
+  document.getElementById('rec-tipo').value = visitaAbierta() ? 'didactico' : 'vehiculo';
+  cargarChecklistPlantilla();
   abrirModal('modal-nuevo-recurso');
 }
 
@@ -4715,13 +4718,42 @@ async function guardarNuevoRecurso() {
     for (let i=0; i<_checklistNuevoRecurso.length; i++) {
       try { await api('/recursos/'+r.id+'/checklist',{method:'POST',body:JSON.stringify({item:_checklistNuevoRecurso[i],orden:i})}); } catch {}
     }
-    cerrarModal('modal-nuevo-recurso'); await cargarRecursosAdmin(); toast('Recurso agregado ✓','success');
+    cerrarModal('modal-nuevo-recurso'); await cargarRecursosAdmin(); await refrescarRecursosVisita(r.id);
+    toast(visitaAbierta() ? 'Recurso agregado y marcado para esta visita ✓' : 'Recurso agregado ✓','success');
   } catch(e) { toast(e.message,'error'); }
 }
 
 async function eliminarRecurso(id) {
-  try { await api('/recursos/'+id,{method:'DELETE'}); await cargarRecursosAdmin(); toast('Recurso eliminado','info'); }
+  if (!confirm('¿Quitar este recurso del listado? No se borra: lo podés recuperar desde Recursos → Quitados.')) return;
+  try { await api('/recursos/'+id,{method:'DELETE'}); await cargarRecursosAdmin(); await refrescarRecursosVisita(); toast('Recurso quitado del listado','info'); }
   catch(e) { toast(e.message,'error'); }
+}
+
+async function recuperarRecurso(id) {
+  try { await api('/recursos/'+id+'/recuperar',{method:'POST',body:'{}'}); await cargarRecursosAdmin(); await refrescarRecursosVisita(id); toast('Recurso recuperado ✓','success'); }
+  catch(e) { toast(e.message,'error'); }
+}
+
+async function cargarRecursosQuitados() {
+  const cont = document.getElementById('lista-recursos-quitados');
+  if (!cont) return;
+  try {
+    const q = await api('/recursos/quitados');
+    cont.innerHTML = q.length ? `<details style="margin-bottom:12px"><summary style="font-size:13px;color:var(--text2);cursor:pointer">Quitados (${q.length})</summary>${q.map(r =>
+      `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border);font-size:13px"><span>${escHtml(r.nombre)}</span><button class="btn btn-sm btn-secondary" style="width:auto" onclick="recuperarRecurso(${r.id})">↩ Recuperar</button></div>`).join('')}</details>` : '';
+  } catch { cont.innerHTML = ''; }
+}
+
+// Recursos desde "Programar visita" (16/12/2026, pedido de Rogelio): el admin
+// agrega o quita ahí mismo, sin perder lo que ya marcó.
+function visitaAbierta() { return document.getElementById('modal-nueva-visita').classList.contains('active'); }
+
+async function refrescarRecursosVisita(marcarId) {
+  if (!visitaAbierta()) return;
+  const marcados = getCheckboxSeleccionados('vis-recursos-checks');
+  if (marcarId) marcados.push(Number(marcarId));
+  await cargarCheckboxRecursos('vis-recursos-checks');
+  document.querySelectorAll('#vis-recursos-checks input[type=checkbox]').forEach(cb => { cb.checked = marcados.includes(parseInt(cb.value)); });
 }
 
 function abrirEditarRecurso(id, nombre, tipo, descripcion, accesorios) {
@@ -4753,6 +4785,10 @@ async function guardarEdicionRecurso() {
 
 async function cargarCheckboxRecursos(contenedorId) {
   const cont = document.getElementById(contenedorId); if (!cont) return;
+  const enVisita = contenedorId === 'vis-recursos-checks', admin = STATE.rol === 'admin';
+  if (enVisita) document.getElementById('vis-recursos-admin').innerHTML = admin
+    ? '<button type="button" class="btn btn-secondary btn-sm" onclick="abrirModalNuevoRecurso()">+ Agregar recurso</button>'
+    : '<span style="font-size:12px;color:var(--text3)">¿Falta un equipo? Pedile al administrador que lo agregue.</span>';
   try {
     // Traer recursos y disponibilidad en paralelo
     const [recursos, disponibilidad] = await Promise.all([
@@ -4773,10 +4809,11 @@ async function cargarCheckboxRecursos(contenedorId) {
         : `<span style="font-size:10px;background:rgba(0,230,118,0.15);color:var(--green);border-radius:10px;padding:2px 7px;margin-left:6px">🟢 Disponible</span>`;
       return `<label style="display:flex;align-items:flex-start;gap:10px;padding:8px 4px;cursor:pointer;border-bottom:1px solid var(--border)">
         <input type="checkbox" value="${r.id}" style="width:18px;height:18px;accent-color:var(--accent);margin-top:2px;flex-shrink:0">
-        <div>
+        <div style="flex:1;min-width:0">
           <div style="font-size:13px;font-weight:500">${iconos[r.tipo]||'📦'} ${r.nombre}</div>
           <div>${estadoTag}</div>
         </div>
+        ${enVisita && admin ? `<button type="button" title="Quitar del listado" onclick="event.preventDefault();eliminarRecurso(${r.id})" style="background:none;border:none;color:var(--red);cursor:pointer;font-size:14px;padding:4px 8px">✕</button>` : ''}
       </label>`;
     }).join('');
   } catch { cont.innerHTML='<p style="color:var(--text3);font-size:13px">Error cargando recursos</p>'; }
