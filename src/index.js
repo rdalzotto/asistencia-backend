@@ -96,6 +96,10 @@ function esDuenoEmail(email) {
   return !!dueno && String(email || '').toLowerCase() === dueno;
 }
 
+// Fichajes sin GPS ya recordados a los admins (paso 5 del cron). En memoria: si
+// el servidor se reinicia justo en esos minutos, a lo sumo se repite un aviso.
+const recordadosSinGps = new Set();
+
 async function registrarEgresoAuto(empleadoId, empleadorId, motivo, tipo = 'egreso') {
   const crypto = require('crypto');
   const hash = crypto.createHash('sha256')
@@ -358,39 +362,30 @@ async function cronJornadaInteligente() {
       }
     }
 
-    // ── 5. Cierre forzado por fichaje sin GPS no validado tras 3 horas ────────
-    // Bug 1, punto 3 del spec: el fichaje sin GPS en horario normal (no el
-    // bloqueado del punto 1) queda pendiente de validación del admin; si no
-    // lo valida en 3 horas, el sistema fuerza el cierre de esa jornada como
-    // medida preventiva (evita jornadas eternas abiertas). No es un veredicto
-    // final: el movimiento original sigue con validado=FALSE, así que
-    // calcularHorasJornada lo sigue excluyendo del banco de horas hasta que
-    // el admin lo valide más tarde vía POST /movimientos/validar-remoto/:id
-    // (ese endpoint ya recalcula el banco de horas al aprobar) — las horas se
-    // pueden recuperar retroactivamente, el cierre no las pierde para siempre.
+    // ── 5. Fichaje de oficina sin GPS sin validar tras 3 horas: se recuerda ───
+    // Ya NO cierra la jornada (16/12/2026, pedido de Rogelio): sacaba a Andrea,
+    // que ficha sin GPS por elección legítima, aunque siguiera trabajando. Las
+    // horas siguen sin contar hasta que el admin valide el fichaje
+    // (calcularHorasJornada); acá solo se les avisa a los admins una vez. Como
+    // último resguardo queda el cierre de las 20:00.
     const { rows: sinValidarVencidos } = await db.query(`
-      SELECT DISTINCT m.empleado_id, m.empleador_id
+      SELECT m.id, m.empleador_id, e.nombre, e.apellido
       FROM public.movimientos m
+      JOIN public.empleados e ON e.id = m.empleado_id
       WHERE m.gps_valido = FALSE AND m.validado = FALSE AND m.es_remoto = FALSE
         AND m.tipo IN ('ingreso','regreso_almuerzo','regreso_externo')
         AND m.hora <= NOW() - INTERVAL '3 hours'
+        AND m.hora > NOW() - INTERVAL '3 hours 10 minutes'
         AND m.fecha = CURRENT_DATE
-        AND NOT EXISTS (
-          SELECT 1 FROM public.movimientos m2
-          WHERE m2.empleado_id = m.empleado_id AND m2.fecha = m.fecha
-            AND m2.tipo IN ('egreso','fin_jornada_remota') AND m2.hora > m.hora
-        )
     `);
 
     for (const row of sinValidarVencidos) {
-      const { rows: [emp] } = await db.query(
-        'SELECT nombre, apellido FROM public.empleados WHERE id = $1', [row.empleado_id]
-      );
-      const nombre = `${emp?.nombre || ''} ${emp?.apellido || ''}`.trim();
-      await registrarEgresoAuto(row.empleado_id, row.empleador_id, 'gps_sin_validar_3h');
-      const n = push.notif.cierreSinValidacionGps(nombre);
+      if (recordadosSinGps.has(String(row.id))) continue;
+      recordadosSinGps.add(String(row.id));
+      const nombre = `${row.nombre || ''} ${row.apellido || ''}`.trim();
+      const n = push.notif.fichajeSinGpsPorValidar(nombre);
       await push.pushAdmins(row.empleador_id, n.titulo, n.cuerpo);
-      console.log(`[CRON] Cierre por GPS sin validar (3h): ${nombre}`);
+      console.log(`[CRON] Recordatorio de fichaje sin GPS por validar (3h): ${nombre}`);
     }
 
     // ── 5b. Cierre forzado por jornada remota/externa sin validar tras 3 horas ──

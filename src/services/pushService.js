@@ -151,6 +151,10 @@ const notif = {
     cuerpo: `Venció la extensión de jornada. Egreso registrado a las ${hora}.`,
   }),
 
+  fichajeSinGpsPorValidar: (nombre) => ({
+    titulo: `📍 Falta validar a ${nombre}`,
+    cuerpo: 'Fichó sin GPS hace 3 horas. Validalo en Pendientes → Fichajes GPS para que le cuenten las horas.',
+  }),
   cierreSinValidacionGps: (nombre) => ({
     titulo: `📍 Cierre por GPS sin validar — ${nombre}`,
     cuerpo: 'Fichó sin GPS y no se validó en 1 hora. Jornada cerrada automáticamente — podés validar el fichaje original para recuperar las horas.',

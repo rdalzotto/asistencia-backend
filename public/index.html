@@ -2418,7 +2418,7 @@ async function enviarMovimientoDirecto(tipo) {
     mostrarExito(tipo);
     if (tipo === 'egreso' || tipo === 'fin_jornada_remota') ocultarBannerAlertaJornada();
     if (resp?.movimiento && resp.movimiento.gps_valido === false && !esRemoto) {
-      setTimeout(() => toast('Avisale a tu administrador para que valide tus ingresos así se contabilizan las horas con normalidad en tu planilla de registros mensuales. Si no se valida dentro de 3 horas, la jornada se cerrará automáticamente y esas horas no se contabilizarán.', 'info', 15000), 800);
+      setTimeout(() => toast('Avisale a tu administrador para que valide tus ingresos así se contabilizan las horas con normalidad en tu planilla de registros mensuales. Podés seguir trabajando normalmente.', 'info', 15000), 800);
     }
     // Cubre el caso de "fuera de radio" que el frontend no puede detectar
     // antes de mandar el fichaje (el aviso de arriba solo cubre "sin GPS").
@@ -9472,6 +9472,7 @@ async function cargarFichajesDelDiaManual() {
   try {
     const movs = await api(`/movimientos/historial?empleado_id=${empleadoId}&desde=${fecha}&hasta=${fecha}&limit=100`);
     movs.sort((a, b) => new Date(a.hora) - new Date(b.hora));
+    const ultimo = movs.filter(m => m.tipo !== 'trabajo_feriado').pop();
     cont.innerHTML = movs.length
       ? movs.map(m => {
           const h = new Date(m.hora).toLocaleTimeString('es-AR', { hour:'2-digit', minute:'2-digit', hour12:false, timeZone:'America/Argentina/Buenos_Aires' });
@@ -9480,10 +9481,27 @@ async function cargarFichajesDelDiaManual() {
           const corregir = esAuto && ['egreso','fin_jornada_remota'].includes(m.tipo)
             ? ` <button class="btn btn-sm btn-secondary" style="padding:1px 8px;font-size:11px" onclick="modoFichajeManual({id:${m.id},hora:'${h}'})">✏️ Corregir hora</button>`
             : '';
-          return `<div style="margin:2px 0">${h} · ${NOMBRES_FICHAJE[m.tipo] || m.tipo}${auto}${corregir}</div>`;
+          const sigue = corregir && m === ultimo && fecha === fechaHoyAR()
+            ? ` <button class="btn btn-sm btn-success" style="padding:1px 8px;font-size:11px" onclick="reabrirCierreAutomatico(${m.id}, this)">▶ Sigue trabajando</button>`
+            : '';
+          return `<div style="margin:2px 0">${h} · ${NOMBRES_FICHAJE[m.tipo] || m.tipo}${auto}${sigue}${corregir}</div>`;
         }).join('')
       : '<span style="color:var(--text3)">Sin fichajes ese día</span>';
   } catch(e) { cont.innerHTML = '<span style="color:var(--red)">No se pudieron leer los fichajes de ese día</span>'; }
+}
+
+// El sistema lo sacó pero sigue trabajando: se reabre con un toque y la
+// persona marca su salida normal cuando termine.
+async function reabrirCierreAutomatico(id, btn) {
+  btn.disabled = true;
+  try {
+    const r = await api(`/movimientos/reabrir-cierre-automatico/${id}`, { method: 'POST', body: '{}' });
+    cerrarModal('modal-fichaje-manual');
+    toast(r.pendiente_validacion
+      ? 'Jornada reabierta ✓ — falta validar su fichaje en Pendientes → Fichajes GPS para que le cuenten las horas'
+      : 'Jornada reabierta ✓ — marca su salida cuando termine', 'success', 8000);
+    cargarDashboardAdmin();
+  } catch(e) { toast(e.message || 'No se pudo reabrir', 'error', 8000); btn.disabled = false; }
 }
 
 async function confirmarFichajeManual() {

@@ -963,7 +963,7 @@ router.post('/fichaje-manual-admin', auth, soloAdmin, async (req, res) => {
   if (!Number.isFinite(horaMs))
     return res.status(400).json({ error: 'Fecha u hora inválida.' });
   if (horaMs > Date.now())
-    return res.status(400).json({ error: 'No se puede cargar un fichaje a futuro.' });
+    return res.status(400).json({ error: 'Esa hora todavía no llegó: solo se cargan fichajes de horas que ya pasaron.' });
   if (Date.now() - horaMs > 62 * 24 * 3600 * 1000)
     return res.status(400).json({ error: 'Solo se pueden cargar fichajes de los últimos 2 meses.' });
 
@@ -1027,6 +1027,86 @@ router.post('/fichaje-manual-admin', auth, soloAdmin, async (req, res) => {
   }
 });
 
+// ─── POST /movimientos/reabrir-cierre-automatico/:id ──────────────────────────
+// "▶ Sigue trabajando" (pedido de Rogelio 16/12/2026): el sistema cerró la
+// jornada de hoy y la persona sigue trabajando. No se borra el cierre: se
+// agrega la apertura 1 segundo después (ingreso, o inicio remoto/externo si
+// así venía), validada y con quién lo hizo, y el empleado marca su salida
+// normal. Solo cierres del sistema, de hoy, sin fichajes posteriores.
+router.post('/reabrir-cierre-automatico/:id', auth, soloAdmin, async (req, res) => {
+  const client = await db.connect();
+  const no = async (codigo, error) => { await client.query('ROLLBACK'); return res.status(codigo).json({ error }); };
+  try {
+    await client.query('BEGIN');
+    const { rows: [mov] } = await client.query(`
+      SELECT m.*, m.fecha::text AS fecha_txt, e.usuario_id,
+        to_char(m.hora AT TIME ZONE 'America/Argentina/Buenos_Aires', 'HH24:MI') AS hora_txt,
+        to_char(NOW() AT TIME ZONE 'America/Argentina/Buenos_Aires', 'YYYY-MM-DD') AS hoy,
+        EXTRACT(HOUR FROM NOW() AT TIME ZONE 'America/Argentina/Buenos_Aires')::int AS hora_ahora
+      FROM public.movimientos m
+      JOIN public.empleados e ON e.id = m.empleado_id
+      WHERE m.id = $1 AND m.empleador_id = $2
+      FOR UPDATE OF m
+    `, [req.params.id, req.user.empleadorId]);
+    if (!mov) return await no(404, 'Fichaje no encontrado');
+    if (!['egreso', 'fin_jornada_remota'].includes(mov.tipo) || !(mov.cierre_automatico || mov.salida_automatica))
+      return await no(400, 'Solo se puede reabrir un cierre automático del sistema.');
+    if (mov.usuario_id === req.user.id && !esDueno(req.user))
+      return await no(403, 'No podés reabrir tu propia jornada — tiene que hacerlo otro administrador.');
+    if (mov.fecha_txt !== mov.hoy)
+      return await no(400, 'Solo se reabre la jornada de hoy. Para otro día, usá "Corregir hora" con la hora real de salida.');
+    // Después de las 20 ya no hay otro cierre de seguridad, y una jornada
+    // especial que pasó su tope se volvería a cerrar al minuto.
+    const je = await jornada.jornadaEspecialDelDia(mov.empleado_id, mov.fecha_txt, client);
+    if (mov.hora_ahora >= 20 || (je && ['pendiente', 'aprobada'].includes(je.estado)))
+      return await no(400, 'Esta jornada ya pasó su cierre de seguridad. Cuando termine, usá "Corregir hora" con la hora real de salida.');
+    const { rows: [posterior] } = await client.query(`
+      SELECT 1 FROM public.movimientos
+      WHERE empleado_id = $1 AND fecha = $2 AND id <> $3 AND tipo <> 'trabajo_feriado' AND hora >= $4 LIMIT 1
+    `, [mov.empleado_id, mov.fecha_txt, mov.id, mov.hora]);
+    if (posterior) return await no(400, 'Ya hay un fichaje después de esa salida automática: la jornada ya se retomó.');
+
+    const { rows: [inicio] } = mov.tipo === 'fin_jornada_remota' ? await client.query(`
+      SELECT contexto_remoto FROM public.movimientos
+      WHERE empleado_id = $1 AND fecha = $2 AND tipo = 'inicio_jornada_remota' AND hora <= $3
+      ORDER BY hora DESC LIMIT 1
+    `, [mov.empleado_id, mov.fecha_txt, mov.hora]) : { rows: [] };
+    const tipo = inicio ? 'inicio_jornada_remota' : 'ingreso';
+
+    const { rows: [quien] } = await client.query('SELECT email FROM public.usuarios WHERE id = $1', [req.user.id]);
+    const hash = jornada.generarHash({ tipo: 'reapertura_admin', subtipo: tipo, cierre: mov.id, empleado_id: mov.empleado_id, admin: req.user.id });
+    const { rows: [nuevo] } = await client.query(`
+      INSERT INTO public.movimientos
+        (empleado_id, empleador_id, tipo, fecha, hora, es_remoto, contexto_remoto, cierre_automatico,
+         validado, validado_por, validado_en, hash_sha256, observacion_admin)
+      SELECT empleado_id, empleador_id, $2, fecha, hora + INTERVAL '1 second', $3, $4, FALSE,
+             TRUE, $5, NOW(), $6, $7
+      FROM public.movimientos WHERE id = $1
+      RETURNING *
+    `, [mov.id, tipo, !!inicio, inicio?.contexto_remoto || null, req.user.id, hash,
+        `Siguió trabajando: el sistema lo había cerrado a las ${mov.hora_txt}. Reabierto por ${quien?.email || 'admin #' + req.user.id}`]);
+    // ¿Queda algún fichaje sin validar? Hasta validarlo, el día no suma horas.
+    const { rows: pend } = await client.query(`
+      SELECT 1 FROM public.movimientos
+      WHERE empleado_id = $1 AND fecha = $2 AND validado = FALSE
+        AND (gps_valido = FALSE OR es_remoto = TRUE OR extension_sin_responder = TRUE) LIMIT 1
+    `, [mov.empleado_id, mov.fecha_txt]);
+    await jornada.actualizarBancoHoras(mov.empleado_id, mov.fecha_txt, client);
+    await client.query('COMMIT');
+
+    if (mov.usuario_id !== req.user.id)
+      await push.avisarUsuario(mov.usuario_id, { tipo: 'jornada_reabierta', titulo: 'Tu jornada sigue abierta',
+        cuerpo: `El sistema te había sacado a las ${mov.hora_txt} y se reabrió. Cuando termines, marcá tu salida como siempre.` });
+    res.json({ ok: true, movimiento: nuevo, pendiente_validacion: pend.length > 0 });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('[MOV] reabrir-cierre-automatico error:', err.message);
+    res.status(500).json({ error: 'Error interno: ' + err.message });
+  } finally {
+    client.release();
+  }
+});
+
 // ─── POST /movimientos/corregir-cierre-automatico/:id ─────────────────────────
 // El admin corrige la hora de un cierre que hizo el SISTEMA (cierre de las
 // 20:00, de la app, etc.), nunca de uno que fichó el empleado. Ej.: volvieron
@@ -1066,7 +1146,7 @@ router.post('/corregir-cierre-automatico/:id', auth, soloAdmin, async (req, res)
     const horaISO = `${mov.fecha_txt}T${hora}:00-03:00`;
     if (new Date(horaISO).getTime() > Date.now()) {
       await client.query('ROLLBACK');
-      return res.status(400).json({ error: 'No se puede poner una hora a futuro.' });
+      return res.status(400).json({ error: 'Esa hora todavía no llegó. Si sigue trabajando, usá "▶ Sigue trabajando" y que marque su salida cuando termine.' });
     }
     // Tiene que quedar entre el fichaje anterior y el siguiente de ese día.
     const { rows: [vec] } = await client.query(`
