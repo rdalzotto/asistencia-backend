@@ -2381,11 +2381,12 @@ async function confirmarMovimiento() {
     mostrarPreguntaModalidad('sin_gps_remoto');
     return;
   }
-  // Vuelve del almuerzo trabajando afuera: misma pregunta Externo / casa
-  // que cuando el GPS da fuera del radio (Externo como opción principal).
-  if (tipo === 'inicio_jornada_remota' && STATE.ultimoMovimiento === 'salida_almuerzo') {
+  // Con GPS también se pregunta siempre Externo / casa (16/12/2026). Antes solo
+  // al volver del almuerzo: al arrancar se mandaba sin decir cuál era, y quien
+  // salía a las 4 hacia un cliente quedaba rechazado por el horario.
+  if (tipo === 'inicio_jornada_remota') {
     document.getElementById('btn-confirmar-mov').disabled = false;
-    mostrarPreguntaModalidad('fuera_radio');
+    mostrarPreguntaModalidad('elige_remoto');
     return;
   }
 
@@ -2522,7 +2523,8 @@ function mostrarOpcionesModalidad(motivo) {
   const banner = document.createElement('div');
   banner.id = 'banner-remoto';
   banner.style.cssText = 'background:rgba(255,145,0,0.12);border:1px solid var(--orange);border-radius:var(--radius-sm);padding:16px;margin-top:12px;text-align:center;';
-  const titulo = motivo === 'fuera_radio' ? '📍 Estás fuera del radio de la oficina' : '📍 No se pudo obtener tu ubicación';
+  const titulo = motivo === 'elige_remoto' ? '🚗 ¿Dónde vas a trabajar?'
+    : motivo === 'fuera_radio' ? '📍 Estás fuera del radio de la oficina' : '📍 No se pudo obtener tu ubicación';
   const botonOficina = motivo === 'sin_gps'
     ? `<button class="btn btn-secondary" style="border:1px solid var(--text3);color:var(--text2);background:transparent;width:100%;padding:8px;font-size:12.5px;margin-top:4px" onclick="confirmarIngresoOficinaSinGps()">🏢 Estoy en la oficina (falló el GPS)</button>`
     : '';
@@ -2589,9 +2591,9 @@ async function registrarComoRemoto(contexto, acompananteId) {
       toast('📴 Sin conexión — el fichaje quedó guardado y se enviará solo al reconectar', 'info', 5000);
       await mostrarPendientesMovimientos();
     } else if (e.message && e.message.includes('fuera de su jornada normal')) {
-      if (banner) banner.remove();
-      cerrarModal('modal-registro');
-      toast(e.message, 'error', 8000);
+      // Solo le pasa a "desde casa": se deja la pregunta a la vista para que
+      // pueda elegir Externo si en realidad va a un cliente.
+      toast('A esta hora no se puede fichar trabajo desde casa. Si vas a un cliente, elegí "Trabajo Externo". Si no, pedile autorización al administrador.', 'error', 10000);
     } else { toast(e.message, 'error'); }
   }
   finally { btn.disabled = false; }
