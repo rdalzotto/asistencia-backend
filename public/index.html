@@ -2638,6 +2638,9 @@ async function iniciarAlertas(movimientos) {
     } else {
       mostrarBannerAlertaJornada('⏱ Llevas más de 10 horas de jornada remota.', 'orange');
     }
+    // Trabajo externo: la app no lo cierra a las 12 hs (16/12/2026, pedido de
+    // Rogelio). Si pasa las 12, el servidor lo deja a revisión al terminar.
+    if (inicioMov.contexto_remoto === 'externo') return;
     if (min12h > 0) {
       _alertaTimers.push(setTimeout(() => {
         ejecutarCierreAutomatico('fin_jornada_remota', 'Tope máximo de 12 horas de jornada remota');

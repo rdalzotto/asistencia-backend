@@ -155,9 +155,17 @@ const notif = {
     titulo: `📍 Falta validar a ${nombre}`,
     cuerpo: 'Fichó sin GPS hace 3 horas. Validalo en Pendientes → Fichajes GPS para que le cuenten las horas.',
   }),
-  cierreSinValidacionGps: (nombre) => ({
-    titulo: `📍 Cierre por GPS sin validar — ${nombre}`,
-    cuerpo: 'Fichó sin GPS y no se validó en 1 hora. Jornada cerrada automáticamente — podés validar el fichaje original para recuperar las horas.',
+  remotoPorValidar: (nombre) => ({
+    titulo: `📍 Falta validar a ${nombre}`,
+    cuerpo: 'Está en trabajo externo o remoto desde hace 3 horas. Validalo en Pendientes → Fichajes GPS para que le cuenten las horas.',
+  }),
+  sigueEnExterno: () => ({
+    titulo: '🚗 ¿Seguís en externo?',
+    cuerpo: 'Tu jornada sigue abierta, no se cierra sola a las 20. Cuando termines, marcá tu regreso y tu salida.',
+  }),
+  cierreNoche: (nombre) => ({
+    titulo: `🔒 Quedó sin cerrar — ${nombre}`,
+    cuerpo: 'No marcó el final y se cerró a las 23:55. Corregí la hora real desde 📝 Fichaje.',
   }),
 
   horasExtraAcumuladas: (nombre, horasHoy, horasTotalesMes) => ({

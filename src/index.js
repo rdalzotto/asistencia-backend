@@ -96,9 +96,9 @@ function esDuenoEmail(email) {
   return !!dueno && String(email || '').toLowerCase() === dueno;
 }
 
-// Fichajes sin GPS ya recordados a los admins (paso 5 del cron). En memoria: si
+// Fichajes sin validar ya recordados a los admins (pasos 5 y 5b del cron). En memoria: si
 // el servidor se reinicia justo en esos minutos, a lo sumo se repite un aviso.
-const recordadosSinGps = new Set();
+const recordadosSinValidar = new Set();
 
 async function registrarEgresoAuto(empleadoId, empleadorId, motivo, tipo = 'egreso') {
   const crypto = require('crypto');
@@ -182,12 +182,14 @@ async function cronJornadaInteligente() {
         -- hora (volvió a las 17 para un trabajo) — Roberto/Walter 30/09/2026.
         AND EXISTS (
           SELECT 1 FROM (
-            SELECT m.tipo, m.hora FROM public.movimientos m
+            SELECT m.tipo, m.hora, m.contexto_remoto FROM public.movimientos m
             WHERE m.empleado_id = e.id AND m.fecha = CURRENT_DATE
               AND m.tipo <> 'trabajo_feriado'
             ORDER BY m.hora DESC LIMIT 1
           ) ult
           WHERE ult.tipo IN ('ingreso','regreso_almuerzo','regreso_externo','inicio_jornada_remota')
+            -- En trabajo externo no se pregunta: el viaje se puede atrasar.
+            AND COALESCE(ult.contexto_remoto, '') <> 'externo'
             AND (ult.hora AT TIME ZONE 'America/Argentina/Buenos_Aires')::time
                 < COALESCE(jpd.hora_egreso, jc.hora_egreso)::time
         )
@@ -221,9 +223,9 @@ async function cronJornadaInteligente() {
     }
 
     // ── 2. Consulta vencida sin respuesta ───────────────────────────────────────
-    // Jornadas remotas: comportamiento sin cambios (cierre automático, aviso
-    // solo al admin) — su duración es variable, un recordatorio de "terminó
-    // tu jornada" no tiene sentido ahí.
+    // Jornadas remotas desde casa: cierre automático, aviso solo al admin.
+    // Trabajo externo: NO se cierra (16/12/2026), se trata como la oficina
+    // (solo un recordatorio): el viaje se puede atrasar.
     // Jornadas de oficina: YA NO se cierran solas acá. En vez de eso, se le
     // manda un recordatorio push AL EMPLEADO (una sola vez, marcado con
     // recordatorio_enviado) y la jornada queda genuinamente abierta hasta que
@@ -237,6 +239,7 @@ async function cronJornadaInteligente() {
           SELECT 1 FROM public.movimientos m3
           WHERE m3.empleado_id = ce.empleado_id AND m3.fecha = CURRENT_DATE
             AND m3.tipo = 'inicio_jornada_remota'
+            AND COALESCE(m3.contexto_remoto, '') <> 'externo'
         ) AS es_remoto
       FROM public.consultas_egreso ce
       JOIN public.empleados e ON e.id = ce.empleado_id
@@ -292,7 +295,11 @@ async function cronJornadaInteligente() {
 
     // ── 3. Cerrar extensiones vencidas ─────────────────────────────────────────
     const { rows: extensiones } = await db.query(`
-      SELECT ej.empleado_id, ej.empleador_id, ej.hasta_hora
+      SELECT ej.empleado_id, ej.empleador_id, ej.hasta_hora,
+        -- Pidió quedarse hasta una hora y después salió a un cliente.
+        (SELECT m.tipo = 'salida_externa' OR COALESCE(m.contexto_remoto, '') = 'externo' FROM public.movimientos m
+          WHERE m.empleado_id = ej.empleado_id AND m.fecha = CURRENT_DATE AND m.tipo <> 'trabajo_feriado'
+          ORDER BY m.hora DESC LIMIT 1) AS en_externo
       FROM public.extensiones_jornada ej
       WHERE ej.fecha = CURRENT_DATE
         AND ej.procesado = FALSE
@@ -306,6 +313,13 @@ async function cronJornadaInteligente() {
 
     for (const ext of extensiones) {
       if (minAhora < minDesde(ext.hasta_hora)) continue;
+      if (ext.en_externo) { // en externo no se cierra: la extensión queda cumplida
+        await db.query(
+          'UPDATE public.extensiones_jornada SET procesado = TRUE WHERE empleado_id = $1 AND fecha = CURRENT_DATE',
+          [ext.empleado_id]
+        );
+        continue;
+      }
 
       const { rows: [emp] } = await db.query(
         'SELECT nombre, apellido FROM public.empleados WHERE id = $1', [ext.empleado_id]
@@ -327,14 +341,21 @@ async function cronJornadaInteligente() {
     }
 
     // ── 4. Cierre de seguridad a las 20:00 ────────────────────────────────────
-    if (h === 20 && m === 0) {
+    // Quien está en externo (salida externa o trabajo externo) NO se cierra a
+    // las 20 (16/12/2026, pedido de Rogelio): puede estar volviendo de un
+    // viaje. A las 20 se le recuerda marcar. A las 23:55 se cierra a todo el que
+    // siga abierto (en externo, o que volvió tarde y se olvidó): último
+    // resguardo, el cierre se guarda con la fecha del día.
+    const esCierreNoche = h === 23 && m >= 55;
+    if ((h === 20 && m === 0) || esCierreNoche) {
       // Se mira el ÚLTIMO movimiento del día: antes bastaba con que hubiera
       // un egreso cualquiera más temprano para que alguien que reabrió la
       // jornada a la tarde quedara afuera de este cierre (Walter, 30/09/2026).
-      // Quien quedó en almuerzo o en salida externa también se cierra acá.
+      // Quien quedó en almuerzo también se cierra acá.
       const { rows: rezagados } = await db.query(`
         SELECT * FROM (
-          SELECT DISTINCT ON (m.empleado_id) m.empleado_id, m.empleador_id, m.tipo AS ultimo_tipo
+          SELECT DISTINCT ON (m.empleado_id) m.empleado_id, m.empleador_id, m.tipo AS ultimo_tipo,
+            (m.tipo = 'salida_externa' OR (m.tipo = 'inicio_jornada_remota' AND COALESCE(m.contexto_remoto, '') = 'externo')) AS en_externo
           FROM public.movimientos m
           WHERE m.fecha = CURRENT_DATE AND m.tipo <> 'trabajo_feriado'
           ORDER BY m.empleado_id, m.hora DESC
@@ -352,13 +373,19 @@ async function cronJornadaInteligente() {
           'SELECT nombre, apellido FROM public.empleados WHERE id = $1', [row.empleado_id]
         );
         const nombre = `${emp?.nombre || ''} ${emp?.apellido || ''}`.trim();
+        if (row.en_externo && !esCierreNoche) {
+          const n = push.notif.sigueEnExterno();
+          await push.avisarEmpleado(row.empleado_id, { tipo: 'sigue_en_externo', titulo: n.titulo, cuerpo: n.cuerpo });
+          console.log(`[CRON] 20hs en externo, no se cierra: ${nombre}`);
+          continue;
+        }
         // Una jornada remota/externa se cierra con su propio tipo (antes se
         // le ponía 'egreso', que no corresponde a esa secuencia).
         const tipoCierre = row.ultimo_tipo === 'inicio_jornada_remota' ? 'fin_jornada_remota' : 'egreso';
         await registrarEgresoAuto(row.empleado_id, row.empleador_id, 'cierre_20hs', tipoCierre);
-        const n = push.notif.cierreAutomatico(nombre);
+        const n = esCierreNoche ? push.notif.cierreNoche(nombre) : push.notif.cierreAutomatico(nombre);
         await push.pushAdmins(row.empleador_id, n.titulo, n.cuerpo);
-        console.log(`[CRON] Cierre de seguridad 20hs: ${nombre}`);
+        console.log(`[CRON] Cierre de seguridad ${esCierreNoche ? '23:55' : '20hs'}: ${nombre}`);
       }
     }
 
@@ -380,50 +407,36 @@ async function cronJornadaInteligente() {
     `);
 
     for (const row of sinValidarVencidos) {
-      if (recordadosSinGps.has(String(row.id))) continue;
-      recordadosSinGps.add(String(row.id));
+      if (recordadosSinValidar.has(String(row.id))) continue;
+      recordadosSinValidar.add(String(row.id));
       const nombre = `${row.nombre || ''} ${row.apellido || ''}`.trim();
       const n = push.notif.fichajeSinGpsPorValidar(nombre);
       await push.pushAdmins(row.empleador_id, n.titulo, n.cuerpo);
       console.log(`[CRON] Recordatorio de fichaje sin GPS por validar (3h): ${nombre}`);
     }
 
-    // ── 5b. Cierre forzado por jornada remota/externa sin validar tras 3 horas ──
-    // Rediseño de fichaje sin GPS de oficina (26/08/2026), Parte A.5: los
-    // fichajes "inicio_jornada_remota" que quedaron pendientes de validación
-    // del admin (Caso 2 — remoto sin cliente, o Caso 3 — cliente sin visita
-    // propia ni acompañante) tenían antes una ventana de 1 hora en el paso
-    // anterior, pero ESE paso nunca los alcanzaba (filtra es_remoto=FALSE) —
-    // en la práctica quedaban abiertos hasta el cierre de seguridad de las
-    // 20:00. Ahora se cierran a las 3 horas, igual que pedía el punto A.5,
-    // sin afectar el fichaje de oficina sin GPS (paso 5, sigue en 1 hora) ni
-    // los casos auto-aprobados (Caso 1/4, que ya nacen con validado=true y no
-    // entran acá). El movimiento original de inicio sigue con validado=FALSE
-    // — las horas quedan excluidas del banco hasta que el admin lo valide
-    // más tarde, no se pierden para siempre.
+    // ── 5b. Jornada remota/externa sin validar tras 3 horas: se recuerda ──────
+    // Tampoco cierra más (16/12/2026, pedido de Rogelio): quien está en un
+    // cliente o de viaje sigue trabajando aunque nadie lo haya validado. Igual
+    // que el paso 5: las horas no cuentan hasta validar y se avisa una vez.
     const { rows: remotosSinValidarVencidos } = await db.query(`
-      SELECT DISTINCT m.empleado_id, m.empleador_id
+      SELECT m.id, m.empleador_id, e.nombre, e.apellido
       FROM public.movimientos m
+      JOIN public.empleados e ON e.id = m.empleado_id
       WHERE m.es_remoto = TRUE AND m.validado = FALSE
         AND m.tipo = 'inicio_jornada_remota'
         AND m.hora <= NOW() - INTERVAL '3 hours'
+        AND m.hora > NOW() - INTERVAL '3 hours 10 minutes'
         AND m.fecha = CURRENT_DATE
-        AND NOT EXISTS (
-          SELECT 1 FROM public.movimientos m2
-          WHERE m2.empleado_id = m.empleado_id AND m2.fecha = m.fecha
-            AND m2.tipo = 'fin_jornada_remota' AND m2.hora > m.hora
-        )
     `);
 
     for (const row of remotosSinValidarVencidos) {
-      const { rows: [emp] } = await db.query(
-        'SELECT nombre, apellido FROM public.empleados WHERE id = $1', [row.empleado_id]
-      );
-      const nombre = `${emp?.nombre || ''} ${emp?.apellido || ''}`.trim();
-      await registrarEgresoAuto(row.empleado_id, row.empleador_id, 'remoto_sin_validar_3h', 'fin_jornada_remota');
-      const n = push.notif.cierreSinValidacionGps(nombre);
+      if (recordadosSinValidar.has(String(row.id))) continue;
+      recordadosSinValidar.add(String(row.id));
+      const nombre = `${row.nombre || ''} ${row.apellido || ''}`.trim();
+      const n = push.notif.remotoPorValidar(nombre);
       await push.pushAdmins(row.empleador_id, n.titulo, n.cuerpo);
-      console.log(`[CRON] Cierre por jornada remota/externa sin validar (3h): ${nombre}`);
+      console.log(`[CRON] Recordatorio de remoto/externo por validar (3h): ${nombre}`);
     }
 
     // ── 6. Aviso de extensión de jornada en oficina ───────────────────────────
