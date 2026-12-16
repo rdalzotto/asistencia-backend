@@ -1038,7 +1038,8 @@ body{font-family:var(--font);background:var(--bg);color:var(--text);min-height:1
         <option value="regreso_externo">↩ Regreso de externo</option>
         <option value="inicio_jornada_remota" id="opt-inicio-jornada-remota">🏠 Inicio jornada remota</option>
         <option value="fin_jornada_remota" id="opt-fin-jornada-remota">🏁 Fin jornada remota</option>
-        <option value="egreso">🔴 Egreso</option>
+        <option value="fin_directo">🏁 Me retiro (terminé por hoy)</option>
+        <option value="egreso" id="opt-egreso">🔴 Egreso</option>
       </select>
     </div>
     <div id="grupo-externa" style="display:none">
@@ -1941,7 +1942,7 @@ const TRANSICIONES_FICHAJE = {
   ingreso:               ['salida_almuerzo','salida_externa','egreso'],
   salida_almuerzo:       ['regreso_almuerzo','inicio_jornada_remota'],
   regreso_almuerzo:      ['salida_externa','egreso'],
-  salida_externa:        ['regreso_externo'],
+  salida_externa:        ['regreso_externo','egreso'],
   regreso_externo:       ['salida_externa','egreso'],
   egreso:                ['ingreso','inicio_jornada_remota'],
   inicio_jornada_remota: ['fin_jornada_remota'],
@@ -1949,7 +1950,11 @@ const TRANSICIONES_FICHAJE = {
 };
 
 function tiposPermitidosAhora() {
-  return TRANSICIONES_FICHAJE[STATE.ultimoMovimiento || null] || ['ingreso'];
+  const tipos = TRANSICIONES_FICHAJE[STATE.ultimoMovimiento || null] || ['ingreso'];
+  // En Trabajo Externo: volver a la oficina (sigue la jornada) o retirarse
+  // directo. 'fin_directo' es solo de la pantalla: viaja como fin_jornada_remota.
+  if (STATE.ultimoMovimiento === 'inicio_jornada_remota' && STATE.contextoRemotoActivo === 'externo') return [...tipos, 'fin_directo'];
+  return tipos;
 }
 
 function detectarProximoTipo(movs) {
@@ -1978,6 +1983,8 @@ function actualizarOpcionesTipoMovimiento() {
   // "Salida externa" (que es una diligencia corta y no cierra la jornada).
   const optFin = document.getElementById('opt-fin-jornada-remota');
   if (optFin) optFin.textContent = STATE.contextoRemotoActivo === 'externo' ? '🏢 Volver a la oficina' : '🏁 Fin jornada remota';
+  const optEgr = document.getElementById('opt-egreso');
+  if (optEgr) optEgr.textContent = STATE.ultimoMovimiento === 'salida_externa' ? '🏁 Me retiro (terminé por hoy)' : '🔴 Egreso';
   // Desde el almuerzo, "Inicio jornada remota" es volver trabajando afuera
   // (ej. directo a un cliente a la tarde) — se pregunta Externo o casa.
   const optIni = document.getElementById('opt-inicio-jornada-remota');
@@ -2360,6 +2367,7 @@ async function sincronizarMovimientosPendientes() {
 
 async function confirmarMovimiento() {
   const tipo = document.getElementById('reg-tipo').value;
+  if (tipo === 'fin_directo') { await enviarMovimientoDirecto('fin_jornada_remota', true); return; }
 
   // Jornada especial: se ficha desde donde esté, sin preguntar oficina/
   // externo/remoto (el servidor no rechaza por radio GPS ese día).
@@ -2395,7 +2403,9 @@ async function confirmarMovimiento() {
 
 // Envía el fichaje tal cual (ya sea porque no hacía falta preguntar, o porque
 // la pregunta de "sin GPS"/"fuera de radio" ya se resolvió).
-async function enviarMovimientoDirecto(tipo) {
+async function enviarMovimientoDirecto(tipo, finDirecto = false) {
+  // Se decide antes de mandar: el panel se recarga y cambia el contexto.
+  const vuelveAOficina = !finDirecto && esVueltaAOficina(tipo);
   const catId = document.getElementById('reg-categoria').value;
   const destId = document.getElementById('reg-destino').value;
   const desc = document.getElementById('reg-descripcion').value;
@@ -2405,26 +2415,27 @@ async function enviarMovimientoDirecto(tipo) {
   const horaIntento = new Date().toISOString(); // hora real, por si queda en cola sin señal
   const body = {tipo, lat:STATE.gpsCoords?.lat, lng:STATE.gpsCoords?.lng, foto_url:STATE.fotoBase64, es_remoto:esRemoto};
   if (tipo === 'salida_externa') { body.categoria_salida_id = catId||null; body.destino_id = destId||null; body.destino_descripcion = desc||null; }
+  if (finDirecto) body.fin_directo = true;
   if (esRemoto) { body.domicilio_partida_lat = STATE.gpsCoords?.lat; body.domicilio_partida_lng = STATE.gpsCoords?.lng; }
   // "Volver a la oficina" (fin_jornada_remota tras Trabajo Externo) sí exige
   // GPS para auto-validarse — a diferencia del resto de fichajes remotos, que
   // son libres. No bloqueamos si falta: se avisa antes de mandar el fichaje,
   // que igual se registra pero queda pendiente de validación del admin.
-  if (tipo === 'fin_jornada_remota' && esVueltaAOficina(tipo) && !STATE.gpsCoords?.lat) {
+  if (tipo === 'fin_jornada_remota' && vuelveAOficina && !STATE.gpsCoords?.lat) {
     toast('No pudimos confirmar tu ubicación — podés continuar, pero quedará pendiente de validación del administrador. Te recomendamos activar el GPS.', 'info', 7000);
   }
   try {
     const resp = await api('/movimientos/registrar', {method:'POST', body:JSON.stringify(body)});
     cerrarModal('modal-registro');
     cargarDashboardEmpleado();
-    mostrarExito(tipo);
+    mostrarExito(finDirecto ? 'fin_directo' : tipo);
     if (tipo === 'egreso' || tipo === 'fin_jornada_remota') ocultarBannerAlertaJornada();
     if (resp?.movimiento && resp.movimiento.gps_valido === false && !esRemoto) {
       setTimeout(() => toast('Avisale a tu administrador para que valide tus ingresos así se contabilizan las horas con normalidad en tu planilla de registros mensuales. Podés seguir trabajando normalmente.', 'info', 15000), 800);
     }
     // Cubre el caso de "fuera de radio" que el frontend no puede detectar
     // antes de mandar el fichaje (el aviso de arriba solo cubre "sin GPS").
-    if (resp?.movimiento && resp.movimiento.gps_valido === false && tipo === 'fin_jornada_remota' && esVueltaAOficina(tipo) && STATE.gpsCoords?.lat) {
+    if (resp?.movimiento && resp.movimiento.gps_valido === false && tipo === 'fin_jornada_remota' && vuelveAOficina && STATE.gpsCoords?.lat) {
       setTimeout(() => toast('No pudimos confirmar que volviste a la oficina (fuera del radio permitido) — quedará pendiente de validación del administrador.', 'info', 8000), 800);
     }
     // El backend abre solo el tramo de oficina a continuación (ingreso
@@ -2435,7 +2446,7 @@ async function enviarMovimientoDirecto(tipo) {
     if (tipo === 'ingreso' || tipo === 'regreso_almuerzo') {
       setTimeout(() => verificarChecklistAlIngreso(), 6000);
     }
-    if ((tipo === 'egreso' || tipo === 'fin_jornada_remota') && !esVueltaAOficina(tipo)) {
+    if ((tipo === 'egreso' || tipo === 'fin_jornada_remota') && !vuelveAOficina) {
       cerrarSesionPorCierreJornada();
     }
   } catch(e) {
@@ -6422,7 +6433,7 @@ const TITULOS_EXITO={
   ingreso:'¡Ingreso registrado!',inicio_jornada_remota:'Inicio remoto registrado',
   egreso:'Egreso registrado',salida_almuerzo:'Salida a almuerzo registrada',
   regreso_almuerzo:'Regreso de almuerzo registrado',salida_externa:'Salida externa registrada',
-  regreso_externo:'Regreso registrado',fin_jornada_remota:'Fin de jornada remota'
+  regreso_externo:'Regreso registrado',fin_jornada_remota:'Fin de jornada remota',fin_directo:'¡Jornada terminada!'
 };
 
 function mostrarExito(tipo) {
@@ -9650,6 +9661,8 @@ function renderJornadaEspecial() {
 }
 
 async function ficharJE(tipo) {
+  // "Terminé" es terminar, no volver a la oficina.
+  if (tipo === 'fin_jornada_remota' && STATE.contextoRemotoActivo === 'externo') tipo = 'fin_directo';
   await abrirModalRegistro();
   const sel = document.getElementById('reg-tipo');
   sel.value = tipo;

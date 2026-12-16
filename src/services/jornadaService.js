@@ -551,7 +551,8 @@ const TRANSICIONES_FICHAJE = {
   // no tenía ningún fichaje posible y perdió la tarde).
   salida_almuerzo:        ['regreso_almuerzo', 'inicio_jornada_remota'],
   regreso_almuerzo:       ['salida_externa', 'egreso'],
-  salida_externa:         ['regreso_externo'],
+  // Desde afuera se vuelve a la oficina o se termina ahí mismo (16/12/2026).
+  salida_externa:         ['regreso_externo', 'egreso'],
   regreso_externo:        ['salida_externa', 'egreso'],
   // Reabrir jornada el mismo día en cualquier modalidad (oficina o
   // remoto/externo) tras haber cerrado antes — ej: cerró oficina a mediodía

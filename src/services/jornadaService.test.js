@@ -13,6 +13,12 @@ test('desde el almuerzo se puede volver a la oficina o trabajando afuera', () =>
   assert.ok(!j.tipoMovimientoPermitido('salida_almuerzo', 'salida_externa'));
 });
 
+test('desde salida externa se puede volver a la oficina o retirarse directo', () => {
+  assert.ok(j.tipoMovimientoPermitido('salida_externa', 'regreso_externo'));
+  assert.ok(j.tipoMovimientoPermitido('salida_externa', 'egreso'));
+  assert.ok(!j.tipoMovimientoPermitido('salida_externa', 'ingreso'));
+});
+
 test('fichaje manual: el regreso que faltó entre el almuerzo y el cierre de las 20 (Roberto 30/09)', () => {
   assert.equal(j.validarFichajeManual({ anterior: 'salida_almuerzo', tipo: 'regreso_almuerzo', siguiente: 'egreso' }), null);
 });

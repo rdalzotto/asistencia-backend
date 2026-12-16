@@ -33,7 +33,7 @@ router.post('/registrar', auth, async (req, res) => {
     categoria_salida_id, destino_id, destino_descripcion,
     es_remoto, domicilio_partida_lat, domicilio_partida_lng,
     consentimiento_extra, contexto_remoto, acompanante_id,
-    hora_offline,
+    hora_offline, fin_directo,
   } = req.body;
 
   // ─ Fichaje hecho sin señal y sincronizado después (tablets en campo): la
@@ -178,7 +178,12 @@ router.post('/registrar', auth, async (req, res) => {
       `, [empleadoId, hoy, horaMovISO]);
       inicioExternoHoy = inicioExt?.contexto_remoto === 'externo' ? inicioExt : null;
     }
-    const esVueltaDeExterno = !!inicioExternoHoy;
+    // "Me retiro" (fin_directo, 16/12/2026, pedido de Rogelio): terminó la
+    // jornada en lo del cliente o en la ruta, sin pasar por la oficina. Es un
+    // cierre real: no abre el tramo de oficina ni queda el contexto 'externo'.
+    const esVueltaDeExterno = !!inicioExternoHoy && fin_directo !== true;
+    const retiroDesdeExterno = (!!inicioExternoHoy && fin_directo === true) ||
+      (tipo === 'egreso' && ultimoMov?.tipo === 'salida_externa');
     // El contexto no viaja en el body para el cierre (solo se manda al
     // iniciar) — se fija acá según lo que ya está en la base, para que
     // v_estado_empleados pueda distinguir este caso de un cierre real.
@@ -235,6 +240,19 @@ router.post('/registrar', auth, async (req, res) => {
         }
       } else {
         observacionAuto += ' — sin señal GPS';
+      }
+    } else if (retiroDesdeExterno) {
+      // Se retira desde afuera: no tiene que estar en la oficina. La distancia
+      // queda como dato (gps_valido NULL = no aplica).
+      gpsValido = null;
+      observacionAuto = 'Se retiró directamente desde externo, sin volver a la oficina' + (tieneGps ? '' : ' — sin señal GPS');
+      if (tieneGps) {
+        const { rows: [emp] } = await client.query(
+          'SELECT oficina_lat, oficina_lng, oficina_radio_m FROM public.empleadores WHERE id = $1',
+          [req.user.empleadorId]
+        );
+        if (emp && emp.oficina_lat != null && emp.oficina_lng != null)
+          distanciaM = Math.round(calcularDistancia(latVal, lngVal, parseFloat(emp.oficina_lat), parseFloat(emp.oficina_lng)));
       }
     } else if (!es_remoto && ['ingreso','egreso','salida_almuerzo','regreso_almuerzo'].includes(tipo)) {
       if (!tieneGps) {
@@ -370,7 +388,9 @@ router.post('/registrar', auth, async (req, res) => {
     // criterio anterior: pendiente de validación manual. Un acompañante
     // "otro_cliente" NO alcanza por sí solo — necesita además su propia
     // visita cargada (Caso 1), tal cual pedía el spec. ─
-    let validadoVal = fichajeEnJE ? true : (es_remoto && !esVueltaDeExterno) ? false : gpsValido;
+    // El retiro desde externo no pide otra validación: si el inicio externo
+    // está pendiente, el día igual no suma hasta que el admin lo apruebe.
+    let validadoVal = fichajeEnJE || retiroDesdeExterno ? true : (es_remoto && !esVueltaDeExterno) ? false : gpsValido;
     let acompananteRow = null;
     if (tipo === 'inicio_jornada_remota' && contextoRemotoVal === 'externo') {
       if (acompanante_id) {
@@ -400,7 +420,7 @@ router.post('/registrar', auth, async (req, res) => {
     // mismo mecanismo que el resto de "Fichajes GPS" pendientes
     // (GET /pendientes-validacion + POST /validar-remoto/:id). ─
     let excesoHorasExterno = null;
-    if (esVueltaDeExterno) {
+    if (inicioExternoHoy) {
       const horasTrabajadas = (horaMov.getTime() - new Date(inicioExternoHoy.hora).getTime()) / 3600000;
       if (horasTrabajadas > 12) {
         excesoHorasExterno = horasTrabajadas;
