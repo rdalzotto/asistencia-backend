@@ -342,6 +342,37 @@ async function verificarLimitesExtra(empleadoId, convenioId) {
   };
 }
 
+// ─── Tiempo libre pago del mes (18/12/2026) ──────────────────────────────────
+// Por empleado: períodos sin horas esperadas (licencias pagas aprobadas y
+// vacaciones / días particulares aprobados) y compensatorios (horas, por fecha).
+async function tiempoLibreDelMes(client, empleadoIds, anio, mes) {
+  const ids = empleadoIds.map(Number);
+  const res = new Map(ids.map(id => [id, { periodos: [], compensaciones: [] }]));
+  const finMes = "(make_date($2, $3, 1) + INTERVAL '1 month - 1 day')::date";
+  const { rows: aus } = await client.query(`
+    SELECT empleado_id, tipo, estado, descuenta_sueldo, fecha_inicio::text AS fecha_inicio, fecha_fin::text AS fecha_fin
+    FROM public.ausencias
+    WHERE empleado_id = ANY($1::int[]) AND estado = 'aprobada'
+      AND fecha_inicio <= ${finMes} AND COALESCE(fecha_fin, fecha_inicio) >= make_date($2, $3, 1)
+  `, [ids, anio, mes]);
+  const svcAus = require('./ausenciasService');
+  for (const a of aus) if (svcAus.esLicenciaPaga(a)) res.get(a.empleado_id)?.periodos.push(a);
+  const { rows: vac } = await client.query(`
+    SELECT empleado_id, fecha_inicio::text AS fecha_inicio, fecha_fin::text AS fecha_fin
+    FROM public.vacaciones_tomadas
+    WHERE empleado_id = ANY($1::int[]) AND estado = 'aprobada'
+      AND fecha_inicio <= ${finMes} AND fecha_fin >= make_date($2, $3, 1)
+  `, [ids, anio, mes]);
+  for (const v of vac) res.get(v.empleado_id)?.periodos.push(v);
+  const { rows: comp } = await client.query(`
+    SELECT empleado_id, fecha::text AS fecha, horas_compensadas::float AS horas
+    FROM public.compensaciones
+    WHERE empleado_id = ANY($1::int[]) AND fecha BETWEEN make_date($2, $3, 1) AND ${finMes}
+  `, [ids, anio, mes]);
+  for (const c of comp) res.get(c.empleado_id)?.compensaciones.push({ fecha: c.fecha, horas: Number(c.horas) || 0 });
+  return res;
+}
+
 // ─── Actualizar banco de horas del mes ───────────────────────────────────────
 async function actualizarBancoHoras(empleadoId, fecha, client) {
   const d    = new Date(fecha);
@@ -361,16 +392,11 @@ async function actualizarBancoHoras(empleadoId, fecha, client) {
     horasTrabajadas += await calcularHorasJornada(empleadoId, f, client);
   }
 
-  // Licencias pagas aprobadas del mes (18/12/2026): esos días no se esperan
-  // horas. Antes horas_ausencia se guardaba pero no se restaba de nada, y una
-  // licencia por fallecimiento dejaba deuda de horas.
-  const { rows: ausMes } = await client.query(`
-    SELECT tipo, estado, descuenta_sueldo, fecha_inicio::text AS fecha_inicio, fecha_fin::text AS fecha_fin
-    FROM public.ausencias
-    WHERE empleado_id = $1 AND estado = 'aprobada'
-      AND fecha_inicio <= (make_date($2, $3, 1) + INTERVAL '1 month - 1 day')::date
-      AND COALESCE(fecha_fin, fecha_inicio) >= make_date($2, $3, 1)
-  `, [empleadoId, anio, mes]);
+  // Licencias pagas, vacaciones y compensatorios aprobados del mes
+  // (18/12/2026): esas horas no se esperan. Antes horas_ausencia se guardaba
+  // pero no se restaba de nada: una licencia o unas vacaciones dejaban deuda,
+  // y un compensatorio se descontaba dos veces.
+  const libre = (await tiempoLibreDelMes(client, [empleadoId], anio, mes)).get(Number(empleadoId));
   const { rows: ferMes } = await client.query(
     `SELECT fecha::text AS f FROM public.feriados WHERE EXTRACT(YEAR FROM fecha) = $1 AND EXTRACT(MONTH FROM fecha) = $2`,
     [anio, mes]
@@ -408,8 +434,9 @@ async function actualizarBancoHoras(empleadoId, fecha, client) {
   const diasLab = (jc?.dias_laborables || [1,2,3,4,5,6]).map(Number);
   const feriadosMes = new Set(ferMes.map(r => r.f));
   const diasHabMes = contarDiasHabiles(anio, mes, 31, diasLab, feriadosMes);
-  const diasLic = require('./ausenciasService').diasLicenciaEnMes({ ausencias: ausMes, anio, mes, diasLaborables: diasLab, feriados: feriadosMes });
-  const horasAusencia = diasHabMes > 0 ? Math.round(horasConvenioMes * diasLic / diasHabMes * 100) / 100 : 0;
+  const diasLic = require('./ausenciasService').diasLibresEnMes({ periodos: libre.periodos, anio, mes, diasLaborables: diasLab, feriados: feriadosMes });
+  const horasComp = libre.compensaciones.reduce((s, c) => s + c.horas, 0);
+  const horasAusencia = Math.round(((diasHabMes > 0 ? horasConvenioMes * diasLic / diasHabMes : 0) + horasComp) * 100) / 100;
   const horasConvenio = Math.max(0, Math.round((horasConvenioMes - horasAusencia) * 100) / 100);
   const horasExtra    = Math.max(0, horasTrabajadas - horasConvenio);
 
@@ -521,11 +548,12 @@ function contarDiasHabiles(anio, mes, hastaDia, diasLaborables, feriados = new S
 // suma en cuanto se cierra cada tramo). Decisión 01/10/2026.
 // diasLicencia: días hábiles ya pasados con licencia paga aprobada (no se
 // esperan horas esos días; horasConvenio es el convenio completo, sin restar).
-function balanceALaFecha({ horasConvenio, horasTrabajadas, anio, mes, dia, diasLaborables, feriados, diasLicencia = 0 }) {
+// horasLibres: horas de compensatorio de días ya pasados.
+function balanceALaFecha({ horasConvenio, horasTrabajadas, anio, mes, dia, diasLaborables, feriados, diasLicencia = 0, horasLibres = 0 }) {
   const ultimoDia = new Date(Date.UTC(anio, mes, 0)).getUTCDate();
   const diasMes = contarDiasHabiles(anio, mes, ultimoDia, diasLaborables, feriados);
   const diasPasados = contarDiasHabiles(anio, mes, dia - 1, diasLaborables, feriados);
-  const esperadas = diasMes > 0 ? Number(horasConvenio) * Math.max(0, diasPasados - diasLicencia) / diasMes : 0;
+  const esperadas = diasMes > 0 ? Math.max(0, Number(horasConvenio) * Math.max(0, diasPasados - diasLicencia) / diasMes - Number(horasLibres)) : 0;
   const r2 = (n) => Math.round(n * 100) / 100;
   return { esperadas: r2(esperadas), balance: r2(Number(horasTrabajadas) - esperadas) };
 }
@@ -685,6 +713,7 @@ async function tieneAusenciaOVacacionHoy(empleadoId, client) {
 }
 
 module.exports = {
+  tiempoLibreDelMes,
   esFeriado,
   fechaHoyArgentina,
   horaAhoraArgentina,

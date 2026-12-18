@@ -541,6 +541,7 @@ router.patch('/vacaciones/:id', auth, soloAdmin, async (req, res) => {
       WHERE id = $3 AND empleador_id = $4 RETURNING *
     `, [estado, req.user.id, req.params.id, req.user.empleadorId]);
     if (!vac) return res.status(404).json({ error: 'No encontrado' });
+    await recalcularBancoAusencia(vac.empleado_id, vac.fecha_inicio, vac.fecha_fin);
     await push.avisarEmpleado(vac.empleado_id, avisos.vacacionesResueltas(vac), req.user.id);
     await firmas.revisarFirmasTrasCambio(vac.empleado_id, [vac.fecha_inicio, vac.fecha_fin], req.user.id, 'Se resolvieron vacaciones');
     res.json({ ok: true, vacacion: vac });
@@ -575,17 +576,12 @@ async function bancoHorasALaFecha(empleadorId, empleadoId = null) {
   `, [rows.map(r => r.empleado_id)]);
   const diasPorEmp = new Map(dls.map(r => [r.id, r.dias_laborables]));
 
-  // Licencias pagas del mes: horas_convenio ya viene sin esos días; para el
-  // saldo "a la fecha" se usa el convenio completo y se descuentan solo los
-  // días de licencia que ya pasaron (18/12/2026).
+  // Licencias, vacaciones y compensatorios del mes: horas_convenio ya viene
+  // sin esas horas; para el saldo "a la fecha" se usa el convenio completo y se
+  // descuentan solo los días que ya pasaron (18/12/2026).
   const ids = rows.map(r => r.empleado_id);
-  const { rows: aus } = await db.query(`
-    SELECT empleado_id, tipo, estado, descuenta_sueldo, fecha_inicio::text AS fecha_inicio, fecha_fin::text AS fecha_fin
-    FROM public.ausencias
-    WHERE empleado_id = ANY($1::int[]) AND estado = 'aprobada'
-      AND fecha_inicio <= (make_date($2, $3, 1) + INTERVAL '1 month - 1 day')::date
-      AND COALESCE(fecha_fin, fecha_inicio) >= make_date($2, $3, 1)
-  `, [ids, anio, mes]);
+  const libres = await jornada.tiempoLibreDelMes(db, ids, anio, mes);
+  const hoyStr = jornada.fechaHoyArgentina();
   const { rows: bhMes } = await db.query(
     'SELECT empleado_id, horas_ausencia FROM public.banco_horas WHERE empleado_id = ANY($1::int[]) AND anio = $2 AND mes = $3',
     [ids, anio, mes]
@@ -598,10 +594,11 @@ async function bancoHorasALaFecha(empleadorId, empleadoId = null) {
     const { esperadas, balance } = jornada.balanceALaFecha({
       horasConvenio: Number(r.horas_convenio || 0) + horasAusencia, horasTrabajadas: r.horas_trabajadas,
       anio, mes, dia, feriados, diasLaborables: diasLab,
-      diasLicencia: ausenciasSvc.diasLicenciaEnMes({
-        ausencias: aus.filter(a => a.empleado_id === r.empleado_id),
+      diasLicencia: ausenciasSvc.diasLibresEnMes({
+        periodos: libres.get(r.empleado_id)?.periodos || [],
         anio, mes, hastaDia: dia - 1, diasLaborables: diasLab, feriados,
       }),
+      horasLibres: (libres.get(r.empleado_id)?.compensaciones || []).filter(c => c.fecha < hoyStr).reduce((s, c) => s + c.horas, 0),
     });
     const ajuste = balance - Number(r.balance || 0);
     const r2 = (n) => Math.round(n * 100) / 100;
@@ -651,6 +648,7 @@ router.post('/compensacion', auth, soloAdmin, async (req, res) => {
       INSERT INTO public.compensaciones (empleado_id, empleador_id, fecha, horas_compensadas, tipo, motivo, aprobado_por)
       VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *
     `, [empleado_id, req.user.empleadorId, fecha, horas_compensadas, tipo || 'dia_libre', motivo || null, req.user.id]);
+    await recalcularBancoAusencia(comp.empleado_id, comp.fecha, comp.fecha);
     res.json({ ok: true, compensacion: comp });
   } catch (err) { res.status(500).json({ error: 'Error interno' }); }
 });
@@ -731,6 +729,7 @@ router.patch('/compensatorio/:id', auth, soloAdmin, async (req, res) => {
     `, [estado, req.user.id, compensacionId, sol.id]);
 
     await client.query('COMMIT');
+    if (estado === 'aprobada') await recalcularBancoAusencia(solActualizada.empleado_id, solActualizada.fecha_solicitada, solActualizada.fecha_solicitada);
     await push.avisarEmpleado(solActualizada.empleado_id, avisos.compensatorioResuelto(solActualizada), req.user.id);
     await firmas.revisarFirmasTrasCambio(solActualizada.empleado_id, [solActualizada.fecha_solicitada], req.user.id, 'Se resolvió un compensatorio');
     res.json({ ok: true, solicitud: solActualizada });

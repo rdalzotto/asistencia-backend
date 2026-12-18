@@ -112,11 +112,16 @@ function esLicenciaPaga(a) {
 
 // Días hábiles del mes (1..hastaDia) cubiertos por licencias pagas aprobadas.
 // Un día cubierto por dos ausencias (ej. cargada dos veces) cuenta una sola vez.
-function diasLicenciaEnMes({ ausencias, anio, mes, hastaDia = 31, diasLaborables = [1, 2, 3, 4, 5, 6], feriados = new Set() }) {
+function diasLicenciaEnMes({ ausencias, ...resto }) {
+  return diasLibresEnMes({ periodos: (ausencias || []).filter(esLicenciaPaga), ...resto });
+}
+
+// Días hábiles del mes (1..hastaDia) cubiertos por cualquiera de los períodos
+// (licencias pagas y vacaciones ya filtradas). Superpuestos cuentan una vez.
+function diasLibresEnMes({ periodos, anio, mes, hastaDia = 31, diasLaborables = [1, 2, 3, 4, 5, 6], feriados = new Set() }) {
   const dias = new Set();
   const fecha = (v) => (v instanceof Date ? v.toISOString() : String(v)).slice(0, 10);
-  for (const a of ausencias || []) {
-    if (!esLicenciaPaga(a)) continue;
+  for (const a of periodos || []) {
     const ini = fecha(a.fecha_inicio), fin = fecha(a.fecha_fin || a.fecha_inicio);
     for (let dia = 1; dia <= hastaDia; dia++) {
       const d = new Date(Date.UTC(anio, mes - 1, dia));
@@ -236,6 +241,7 @@ module.exports = {
   fechaFinSugerida,
   esLicenciaPaga,
   diasLicenciaEnMes,
+  diasLibresEnMes,
   CANALES_AVISO,
   MAX_ARCHIVO_BYTES,
   SQL_CERTIFICADO_VIGENTE,

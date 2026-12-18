@@ -136,3 +136,11 @@ test('días de licencia paga del mes: solo aprobadas, hábiles y sin repetir', (
   assert.equal(s.diasLicenciaEnMes({ ausencias: [{ ...a, tipo: 'tramite_personal' }], anio: 2026, mes: 12 }), 0);
   assert.equal(s.diasLicenciaEnMes({ ausencias: [a], anio: 2026, mes: 12, diasLaborables: lun_sab, feriados: new Set(['2026-12-18']) }), 2);
 });
+
+test('días libres del mes: vacaciones y licencias juntas, sin contar dos veces', () => {
+  const p = [{ fecha_inicio: '2026-12-09', fecha_fin: '2026-12-15' }, { fecha_inicio: '2026-12-15', fecha_fin: '2026-12-19' }];
+  // 9-15: mié a mar sin domingo 13 = 6; 16-19 = 4 (el 15 ya estaba).
+  assert.equal(s.diasLibresEnMes({ periodos: p, anio: 2026, mes: 12 }), 10);
+  // Vacaciones que cruzan el mes (28/12 al 3/1): en enero cuentan del 1 al 3 (vie y sáb; 3 es domingo).
+  assert.equal(s.diasLibresEnMes({ periodos: [{ fecha_inicio: '2026-12-28', fecha_fin: '2027-01-03' }], anio: 2027, mes: 1 }), 2);
+});

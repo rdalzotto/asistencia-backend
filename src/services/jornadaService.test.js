@@ -135,3 +135,14 @@ test('saldo a la fecha: los días de licencia que ya pasaron no se esperan', () 
   const con = j.balanceALaFecha({ ...base, diasLicencia: 3 });
   assert.ok(Math.abs((con.esperadas - sin.esperadas) + 3 * 178 / 26) < 0.02, JSON.stringify([sin, con]));
 });
+
+test('saldo a la fecha: las horas de compensatorio ya pasadas no se esperan', () => {
+  const base = { horasConvenio: 178, horasTrabajadas: 0, anio: 2026, mes: 12, dia: 21, diasLaborables: [1, 2, 3, 4, 5, 6], feriados: new Set() };
+  assert.ok(Math.abs(j.balanceALaFecha(base).esperadas - j.balanceALaFecha({ ...base, horasLibres: 8 }).esperadas - 8) < 0.01);
+});
+
+test('recálculo al iniciar: meses desde el arranque hasta hoy', () => {
+  const { mesesDesde } = require('./recalculoBancoInicio');
+  assert.deepEqual(mesesDesde('2026-10', '2027-01'), ['2026-10', '2026-11', '2026-12', '2027-01']);
+  assert.deepEqual(mesesDesde('2026-12', '2026-12'), ['2026-12']);
+});

@@ -730,6 +730,11 @@ app.listen(PORT, () => {
   console.log(`   Health check: http://localhost:${PORT}/health\n`);
   autoRepararSiVacio();
   iniciarCronCierre();
+  // Banco de horas con vacaciones, licencias y compensatorios (18/12/2026):
+  // recalcula los meses desde el arranque limpio, unos segundos después de
+  // arrancar para no demorar el primer pedido.
+  setTimeout(() => require('./services/recalculoBancoInicio').recalcularBancosDesdeInicio()
+    .catch(err => console.error('[BANCO] Recálculo al iniciar:', err.message)), 15000);
 });
 
 module.exports = app;

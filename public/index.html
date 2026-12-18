@@ -2092,7 +2092,7 @@ function renderBancoHoras(bh) {
   document.getElementById('banco-trabajadas').textContent = Number(bh.horas_trabajadas||0).toFixed(1) + 'h';
   const horasLic = Number(bh.horas_ausencia||0);
   document.getElementById('banco-convenio').textContent = Number(bh.horas_convenio||0) + 'h' +
-    (horasLic > 0 ? ` (${Math.round((Number(bh.horas_convenio||0)+horasLic)*10)/10} − ${horasLic.toFixed(1)} de licencia)` : '');
+    (horasLic > 0 ? ` (${Math.round((Number(bh.horas_convenio||0)+horasLic)*10)/10} − ${horasLic.toFixed(1)} de vacaciones/licencias)` : '');
   // El balance viene "a la fecha" del servidor: contra lo esperado hasta ayer,
   // no contra las horas del mes completo (antes el día 1 marcaba -178).
   const espEl = document.getElementById('banco-esperadas');
@@ -4036,7 +4036,7 @@ function renderReporteMensual(data, esFirmado) {
       <div class="info-row"><span class="lbl">Días externo/cliente</span><span class="val">🚗 ${t.dias_externo}</span></div>
       <div class="info-row"><span class="lbl">Horas trabajadas</span><span class="val">${t.horas_trabajadas}h</span></div>
       <div class="info-row"><span class="lbl">Horas según convenio</span><span class="val">${t.horas_convenio}h</span></div>
-      ${Number(t.horas_ausencia) > 0 ? `<div class="info-row"><span class="lbl">Licencias pagas (ya descontadas del convenio)</span><span class="val">${t.horas_ausencia}h</span></div>` : ''}
+      ${Number(t.horas_ausencia) > 0 ? `<div class="info-row"><span class="lbl">Vacaciones, licencias y compensatorios (ya descontados del convenio)</span><span class="val">${t.horas_ausencia}h</span></div>` : ''}
       <div class="info-row"><span class="lbl">% cumplimiento de horas</span><span class="val">${t.porcentaje_cumplimiento_horas!=null?t.porcentaje_cumplimiento_horas+'%':'--'}</span></div>
       <div class="info-row"><span class="lbl">Balance del mes</span><span class="val" style="color:${balanceColor}">${balanceTxt}</span></div>
       <div class="info-row"><span class="lbl">Horas extra</span><span class="val" style="color:var(--orange)">${t.horas_extra}h</span></div>
