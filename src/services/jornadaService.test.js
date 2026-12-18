@@ -128,3 +128,10 @@ test('cierre de seguridad sin hora estimada: 14 h desde que empezó (sin recorda
   const tarde = j.horariosJornadaEspecial({ fecha: '2026-10-03', horaFinEstimada: null, apertura: new Date('2026-10-03T13:00:00-03:00') });
   assert.equal(tarde.cierre.toISOString(), new Date('2026-10-03T23:55:00-03:00').toISOString());
 });
+
+test('saldo a la fecha: los días de licencia que ya pasaron no se esperan', () => {
+  const base = { horasConvenio: 178, horasTrabajadas: 0, anio: 2026, mes: 12, dia: 21, diasLaborables: [1, 2, 3, 4, 5, 6], feriados: new Set(['2026-12-08']) };
+  const sin = j.balanceALaFecha(base);
+  const con = j.balanceALaFecha({ ...base, diasLicencia: 3 });
+  assert.ok(Math.abs((con.esperadas - sin.esperadas) + 3 * 178 / 26) < 0.02, JSON.stringify([sin, con]));
+});

@@ -10,6 +10,13 @@ const firmas  = require('../services/reporteFirmasService');
 const agenda  = require('../services/agendaService');
 const { filasAgenda } = require('../services/agendaCron');
 
+// Recalcula el banco de horas de los meses que toca una ausencia (inicio y fin).
+async function recalcularBancoAusencia(empleadoId, fechaInicio, fechaFin, client = db) {
+  const meses = new Set([fechaInicio, fechaFin || fechaInicio].map(f =>
+    (f instanceof Date ? f.toISOString() : String(f)).slice(0, 7)));
+  for (const m of meses) await jornada.actualizarBancoHoras(empleadoId, `${m}-15`, client);
+}
+
 // Certificados en memoria (van a la base, no al disco del servidor).
 const subirCertificado = multer({
   storage: multer.memoryStorage(),
@@ -46,24 +53,30 @@ router.post('/ausencia', auth, async (req, res) => {
     if (dueno && String(emp.email || '').toLowerCase() === dueno) d.requiereComprobante = false;
 
     const ahora = new Date();
+    // La carga un admin con "Aprobar ahora": nace aprobada (18/12/2026).
+    const aprobada = d.aprobarYa;
     const { rows: [aus] } = await db.query(`
       INSERT INTO public.ausencias (
         empleado_id, empleador_id, fecha_inicio, fecha_fin, tipo, descripcion,
         justificacion_texto, justificacion_gps_lat, justificacion_gps_lng, estado,
-        certificado_requerido, certificado_vence_en, canal_aviso, aviso_recibido_en, cargada_por_usuario_id
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pendiente',$10,$11,$12,$13,$14) RETURNING *
+        certificado_requerido, certificado_vence_en, canal_aviso, aviso_recibido_en, cargada_por_usuario_id,
+        parentesco, validado_por, validado_en
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$15,$10,$11,$12,$13,$14,$16,$17,$18) RETURNING *
     `, [empleadoId, req.user.empleadorId, d.fechaInicio, d.fechaFin, d.tipo, d.descripcion,
         justificacion_texto || null,
         d.empleadoId ? null : (gps_lat || null), d.empleadoId ? null : (gps_lng || null),
-        d.requiereComprobante, d.requiereComprobante ? ausenciasSvc.venceCertificado(ahora) : null,
-        d.canal, d.avisoRecibidoEn || ahora, req.user.id]);
+        d.requiereComprobante, d.requiereComprobante ? ausenciasSvc.venceCertificado(ahora, d.tipo) : null,
+        d.canal, d.avisoRecibidoEn || ahora, req.user.id,
+        aprobada ? 'aprobada' : 'pendiente', d.parentesco,
+        aprobada ? req.user.id : null, aprobada ? ahora : null]);
+    if (aprobada) await recalcularBancoAusencia(empleadoId, d.fechaInicio, d.fechaFin);
 
     const nombre = `${emp.nombre || ''} ${emp.apellido || ''}`.trim();
     const tipoTexto = d.tipo.replace(/_/g, ' ');
     if (d.empleadoId) {
       // La cargó un admin: se le avisa al empleado (y ahí ve si falta el certificado).
       if (emp.usuario_id && emp.usuario_id !== req.user.id) {
-        const n = push.notif.ausenciaCargadaPorAdmin(tipoTexto, d.requiereComprobante);
+        const n = push.notif.ausenciaCargadaPorAdmin(tipoTexto, d.requiereComprobante, ausenciasSvc.plazoCertificadoHoras(d.tipo));
         await push.avisarUsuario(emp.usuario_id, { tipo: 'ausencia_cargada', ...n, accion: 'ver_ausencias' });
       }
     } else {
@@ -81,7 +94,7 @@ router.post('/ausencia', auth, async (req, res) => {
 // Ausencia que el usuario puede ver: la propia, o cualquiera de su empleador si es admin.
 async function ausenciaVisible(req, ausenciaId) {
   const { rows: [aus] } = await db.query(
-    `SELECT a.id, a.empleado_id, a.empleador_id, e.nombre, e.apellido
+    `SELECT a.id, a.empleado_id, a.empleador_id, a.tipo, e.nombre, e.apellido
      FROM public.ausencias a JOIN public.empleados e ON e.id = a.empleado_id
      WHERE a.id = $1 AND a.empleador_id = $2`,
     [ausenciaId, req.user.empleadorId]
@@ -153,7 +166,7 @@ router.post('/ausencia/:id/pedir-certificado', auth, soloAdmin, async (req, res)
         recordatorio_certificado_fecha = NULL,
         aviso_certificado_vencido_en = NULL
       WHERE id = $1 RETURNING *
-    `, [aus.id, v.motivo, ahora, ausenciasSvc.venceCertificado(ahora)]);
+    `, [aus.id, v.motivo, ahora, ausenciasSvc.venceCertificado(ahora, aus.tipo)]);
 
     const { rows: [emp] } = await db.query('SELECT usuario_id FROM public.empleados WHERE id = $1', [aus.empleado_id]);
     if (emp?.usuario_id) {
@@ -216,6 +229,7 @@ router.patch('/ausencia/:id', auth, soloAdmin, async (req, res) => {
       WHERE id = $6 AND empleador_id = $7 RETURNING *
     `, [estado, req.user.id, observacion||null, dias_habiles||null, descuenta_sueldo||false, req.params.id, req.user.empleadorId]);
     if (!aus) return res.status(404).json({ error: 'Ausencia no encontrada' });
+    await recalcularBancoAusencia(aus.empleado_id, aus.fecha_inicio, aus.fecha_fin);
     await push.avisarEmpleado(aus.empleado_id, avisos.ausenciaResuelta(aus), req.user.id);
     await firmas.revisarFirmasTrasCambio(aus.empleado_id, [aus.fecha_inicio, aus.fecha_fin], req.user.id, 'Se resolvió una ausencia');
     res.json({ ok: true, ausencia: aus });
@@ -561,16 +575,39 @@ async function bancoHorasALaFecha(empleadorId, empleadoId = null) {
   `, [rows.map(r => r.empleado_id)]);
   const diasPorEmp = new Map(dls.map(r => [r.id, r.dias_laborables]));
 
+  // Licencias pagas del mes: horas_convenio ya viene sin esos días; para el
+  // saldo "a la fecha" se usa el convenio completo y se descuentan solo los
+  // días de licencia que ya pasaron (18/12/2026).
+  const ids = rows.map(r => r.empleado_id);
+  const { rows: aus } = await db.query(`
+    SELECT empleado_id, tipo, estado, descuenta_sueldo, fecha_inicio::text AS fecha_inicio, fecha_fin::text AS fecha_fin
+    FROM public.ausencias
+    WHERE empleado_id = ANY($1::int[]) AND estado = 'aprobada'
+      AND fecha_inicio <= (make_date($2, $3, 1) + INTERVAL '1 month - 1 day')::date
+      AND COALESCE(fecha_fin, fecha_inicio) >= make_date($2, $3, 1)
+  `, [ids, anio, mes]);
+  const { rows: bhMes } = await db.query(
+    'SELECT empleado_id, horas_ausencia FROM public.banco_horas WHERE empleado_id = ANY($1::int[]) AND anio = $2 AND mes = $3',
+    [ids, anio, mes]
+  );
+  const ausHoras = new Map(bhMes.map(b => [b.empleado_id, Number(b.horas_ausencia || 0)]));
+
   return rows.map(r => {
+    const diasLab = diasPorEmp.get(r.empleado_id) || [1, 2, 3, 4, 5, 6];
+    const horasAusencia = ausHoras.get(r.empleado_id) || 0;
     const { esperadas, balance } = jornada.balanceALaFecha({
-      horasConvenio: r.horas_convenio, horasTrabajadas: r.horas_trabajadas,
-      anio, mes, dia, feriados,
-      diasLaborables: diasPorEmp.get(r.empleado_id) || [1, 2, 3, 4, 5, 6],
+      horasConvenio: Number(r.horas_convenio || 0) + horasAusencia, horasTrabajadas: r.horas_trabajadas,
+      anio, mes, dia, feriados, diasLaborables: diasLab,
+      diasLicencia: ausenciasSvc.diasLicenciaEnMes({
+        ausencias: aus.filter(a => a.empleado_id === r.empleado_id),
+        anio, mes, hastaDia: dia - 1, diasLaborables: diasLab, feriados,
+      }),
     });
     const ajuste = balance - Number(r.balance || 0);
     const r2 = (n) => Math.round(n * 100) / 100;
     return {
       ...r,
+      horas_ausencia: horasAusencia,
       horas_esperadas_a_la_fecha: esperadas,
       balance_mes_completo: Number(r.balance || 0),
       balance,

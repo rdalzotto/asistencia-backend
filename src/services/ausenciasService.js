@@ -12,7 +12,40 @@ const MARGEN_SIN_INGRESO_MIN = 30;
 const VENTANA_SIN_INGRESO_MIN = 240;
 
 // Plazo para subir el certificado o comprobante, desde que se carga la ausencia.
+// Fallecimiento: 7 días (18/12/2026, pedido de Rogelio: en un duelo no se
+// apura a nadie con 48 hs ni con recordatorios diarios).
 const PLAZO_CERTIFICADO_HORAS = 48;
+const PLAZO_CERTIFICADO_HORAS_POR_TIPO = { licencia_fallecimiento: 7 * 24 };
+// En fallecimiento el recordatorio diario recién empieza cuando faltan 2 días.
+const RECORDATORIO_FALLECIMIENTO_HORAS_ANTES = 48;
+
+// Licencias especiales (Ley de Contrato de Trabajo, art. 158): días corridos
+// que se sugieren al cargarla. Se pueden cambiar a mano (el convenio puede dar
+// más). Fallecimiento depende del parentesco.
+const DIAS_LICENCIA = {
+  licencia_matrimonio: 10,
+  licencia_nacimiento: 2,
+  licencia_examen: 2,
+};
+const PARENTESCOS = {
+  padre_madre: { texto: 'Padre o madre', dias: 3 },
+  conyuge:     { texto: 'Cónyuge o conviviente', dias: 3 },
+  hijo:        { texto: 'Hijo o hija', dias: 3 },
+  hermano:     { texto: 'Hermano o hermana', dias: 1 },
+  otro:        { texto: 'Otro familiar', dias: null },
+};
+
+// Ausencias que no generan deuda de horas cuando están aprobadas: licencias
+// pagas y enfermedad con certificado. Si el admin marcó "descuenta sueldo",
+// cuentan como falta. Trámite, emergencia y enfermedad sin certificado se
+// recuperan o compensan como hasta ahora.
+const TIPOS_LICENCIA_PAGA = new Set([
+  'enfermedad_certificada',
+  'licencia_matrimonio',
+  'licencia_nacimiento',
+  'licencia_fallecimiento',
+  'licencia_examen',
+]);
 
 // Tipos que exigen un comprobante: certificado médico o la documentación de la
 // licencia especial (acta, constancia de examen, etc.).
@@ -50,8 +83,50 @@ function requiereComprobante(tipo) {
   return TIPOS_CON_COMPROBANTE.has(tipo);
 }
 
-function venceCertificado(desde = new Date()) {
-  return new Date(desde.getTime() + PLAZO_CERTIFICADO_HORAS * 60 * 60 * 1000);
+function plazoCertificadoHoras(tipo) {
+  return PLAZO_CERTIFICADO_HORAS_POR_TIPO[tipo] || PLAZO_CERTIFICADO_HORAS;
+}
+
+function venceCertificado(desde = new Date(), tipo = null) {
+  return new Date(desde.getTime() + plazoCertificadoHoras(tipo) * 60 * 60 * 1000);
+}
+
+// Días corridos sugeridos para el tipo (y parentesco en fallecimiento); null = sin sugerencia.
+function diasSugeridos(tipo, parentesco) {
+  if (tipo === 'licencia_fallecimiento') return PARENTESCOS[parentesco]?.dias ?? null;
+  return DIAS_LICENCIA[tipo] ?? null;
+}
+
+// 'YYYY-MM-DD' + días corridos sugeridos → fecha "hasta" (inclusive).
+function fechaFinSugerida(fechaInicio, tipo, parentesco) {
+  const dias = diasSugeridos(tipo, parentesco);
+  if (!dias || !/^\d{4}-\d{2}-\d{2}$/.test(fechaInicio || '')) return null;
+  const d = new Date(`${fechaInicio}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + dias - 1);
+  return d.toISOString().slice(0, 10);
+}
+
+function esLicenciaPaga(a) {
+  return !!a && a.estado === 'aprobada' && TIPOS_LICENCIA_PAGA.has(a.tipo) && a.descuenta_sueldo !== true;
+}
+
+// Días hábiles del mes (1..hastaDia) cubiertos por licencias pagas aprobadas.
+// Un día cubierto por dos ausencias (ej. cargada dos veces) cuenta una sola vez.
+function diasLicenciaEnMes({ ausencias, anio, mes, hastaDia = 31, diasLaborables = [1, 2, 3, 4, 5, 6], feriados = new Set() }) {
+  const dias = new Set();
+  const fecha = (v) => (v instanceof Date ? v.toISOString() : String(v)).slice(0, 10);
+  for (const a of ausencias || []) {
+    if (!esLicenciaPaga(a)) continue;
+    const ini = fecha(a.fecha_inicio), fin = fecha(a.fecha_fin || a.fecha_inicio);
+    for (let dia = 1; dia <= hastaDia; dia++) {
+      const d = new Date(Date.UTC(anio, mes - 1, dia));
+      if (d.getUTCMonth() !== mes - 1) break;
+      const f = d.toISOString().slice(0, 10);
+      const ds = d.getUTCDay() === 0 ? 7 : d.getUTCDay();
+      if (f >= ini && f <= fin && diasLaborables.map(Number).includes(ds) && !feriados.has(f)) dias.add(f);
+    }
+  }
+  return dias.size;
 }
 
 // 'HH:MM' o 'HH:MM:SS' -> minutos desde medianoche; null si no hay hora.
@@ -118,10 +193,18 @@ function validarAusencia(body, { esAdmin }) {
     }
   }
 
+  let parentesco = null;
+  if (tipo === 'licencia_fallecimiento' && body.parentesco) {
+    if (!PARENTESCOS[body.parentesco]) return { ok: false, error: 'Parentesco no válido' };
+    parentesco = body.parentesco;
+  }
+
   return {
     ok: true,
     datos: {
       tipo,
+      parentesco,
+      aprobarYa: aNombreDe && body.aprobar === true,
       fechaInicio,
       fechaFin,
       empleadoId: aNombreDe ? Number(body.empleado_id) : null,
@@ -144,6 +227,15 @@ module.exports = {
   MARGEN_SIN_INGRESO_MIN,
   VENTANA_SIN_INGRESO_MIN,
   PLAZO_CERTIFICADO_HORAS,
+  RECORDATORIO_FALLECIMIENTO_HORAS_ANTES,
+  DIAS_LICENCIA,
+  PARENTESCOS,
+  TIPOS_LICENCIA_PAGA,
+  plazoCertificadoHoras,
+  diasSugeridos,
+  fechaFinSugerida,
+  esLicenciaPaga,
+  diasLicenciaEnMes,
   CANALES_AVISO,
   MAX_ARCHIVO_BYTES,
   SQL_CERTIFICADO_VIGENTE,

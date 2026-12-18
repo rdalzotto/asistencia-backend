@@ -96,3 +96,43 @@ test('archivo: foto o PDF de hasta 8 MB', () => {
   assert.equal(s.validarArchivo({ mimetype: 'image/png', size: 9 * 1024 * 1024 }).ok, false);
   assert.equal(s.validarArchivo(null).ok, false);
 });
+
+test('fallecimiento: días sugeridos según el parentesco', () => {
+  assert.equal(s.diasSugeridos('licencia_fallecimiento', 'padre_madre'), 3);
+  assert.equal(s.diasSugeridos('licencia_fallecimiento', 'hermano'), 1);
+  assert.equal(s.diasSugeridos('licencia_fallecimiento', 'otro'), null);
+  assert.equal(s.diasSugeridos('licencia_matrimonio'), 10);
+  assert.equal(s.diasSugeridos('tramite_personal'), null);
+  assert.equal(s.fechaFinSugerida('2026-12-17', 'licencia_fallecimiento', 'padre_madre'), '2026-12-19');
+  assert.equal(s.fechaFinSugerida('2026-12-30', 'licencia_nacimiento'), '2026-12-31');
+  assert.equal(s.fechaFinSugerida('2026-12-30', 'licencia_matrimonio'), '2027-01-08');
+});
+
+test('fallecimiento: 7 días para el comprobante, el resto 48 hs', () => {
+  const desde = new Date('2026-12-17T10:00:00Z');
+  assert.equal(s.venceCertificado(desde, 'licencia_fallecimiento').toISOString(), '2026-12-24T10:00:00.000Z');
+  assert.equal(s.venceCertificado(desde, 'enfermedad_certificada').toISOString(), '2026-12-19T10:00:00.000Z');
+});
+
+test('parentesco: se valida y solo se guarda en fallecimiento', () => {
+  const base = { fecha_inicio: '2026-12-17', empleado_id: 11, canal_aviso: 'whatsapp' };
+  assert.equal(s.validarAusencia({ ...base, tipo: 'licencia_fallecimiento', parentesco: 'tio' }, { esAdmin: true }).ok, false);
+  const r = s.validarAusencia({ ...base, tipo: 'licencia_fallecimiento', parentesco: 'padre_madre', aprobar: true }, { esAdmin: true });
+  assert.equal(r.datos.parentesco, 'padre_madre');
+  assert.equal(r.datos.aprobarYa, true);
+  assert.equal(s.validarAusencia({ ...base, tipo: 'tramite_personal', parentesco: 'padre_madre' }, { esAdmin: true }).datos.parentesco, null);
+  // El empleado no puede aprobarse solo.
+  assert.equal(s.validarAusencia({ tipo: 'licencia_fallecimiento', fecha_inicio: '2026-12-17', aprobar: true }, { esAdmin: false }).datos.aprobarYa, false);
+});
+
+test('días de licencia paga del mes: solo aprobadas, hábiles y sin repetir', () => {
+  const lun_sab = [1, 2, 3, 4, 5, 6];
+  const a = { tipo: 'licencia_fallecimiento', estado: 'aprobada', fecha_inicio: '2026-12-17', fecha_fin: '2026-12-20' }; // jue a dom
+  assert.equal(s.diasLicenciaEnMes({ ausencias: [a], anio: 2026, mes: 12, diasLaborables: lun_sab }), 3);
+  assert.equal(s.diasLicenciaEnMes({ ausencias: [a, a], anio: 2026, mes: 12, diasLaborables: lun_sab }), 3);
+  assert.equal(s.diasLicenciaEnMes({ ausencias: [a], anio: 2026, mes: 12, hastaDia: 17, diasLaborables: lun_sab }), 1);
+  assert.equal(s.diasLicenciaEnMes({ ausencias: [{ ...a, estado: 'pendiente' }], anio: 2026, mes: 12 }), 0);
+  assert.equal(s.diasLicenciaEnMes({ ausencias: [{ ...a, descuenta_sueldo: true }], anio: 2026, mes: 12 }), 0);
+  assert.equal(s.diasLicenciaEnMes({ ausencias: [{ ...a, tipo: 'tramite_personal' }], anio: 2026, mes: 12 }), 0);
+  assert.equal(s.diasLicenciaEnMes({ ausencias: [a], anio: 2026, mes: 12, diasLaborables: lun_sab, feriados: new Set(['2026-12-18']) }), 2);
+});

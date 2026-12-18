@@ -94,8 +94,10 @@ async function recordatoriosCertificado({ hoyStr, minAhora }) {
     FROM public.ausencias a
     JOIN public.empleados e ON e.id = a.empleado_id
     JOIN public.usuarios u ON u.id = e.usuario_id
-    WHERE a.certificado_requerido = TRUE AND a.estado <> 'rechazada'
+    WHERE a.certificado_requerido = TRUE AND a.estado NOT IN ('rechazada', 'anulada')
       AND a.certificado_vence_en > NOW()
+      -- Fallecimiento: sin recordatorios hasta los 2 últimos días del plazo.
+      AND (a.tipo <> 'licencia_fallecimiento' OR a.certificado_vence_en <= NOW() + make_interval(hours => ${svc.RECORDATORIO_FALLECIMIENTO_HORAS_ANTES}))
       AND (a.recordatorio_certificado_fecha IS NULL OR a.recordatorio_certificado_fecha < $1::date)
       AND NOT EXISTS (SELECT 1 FROM public.ausencia_certificados c WHERE ${svc.SQL_CERTIFICADO_VIGENTE})
   `, [hoyStr]);
@@ -120,7 +122,7 @@ async function recordatoriosCertificado({ hoyStr, minAhora }) {
   const { rows: vencidos } = await db.query(`
     SELECT a.id, a.empleador_id, e.nombre, e.apellido
     FROM public.ausencias a JOIN public.empleados e ON e.id = a.empleado_id
-    WHERE a.certificado_requerido = TRUE AND a.estado <> 'rechazada'
+    WHERE a.certificado_requerido = TRUE AND a.estado NOT IN ('rechazada', 'anulada')
       AND a.certificado_vence_en <= NOW() AND a.aviso_certificado_vencido_en IS NULL
       AND NOT EXISTS (SELECT 1 FROM public.ausencia_certificados c WHERE ${svc.SQL_CERTIFICADO_VIGENTE})
   `);

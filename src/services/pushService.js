@@ -214,10 +214,10 @@ const notif = {
     cuerpo: `Horario ${horaIngreso} y no cargó ningún aviso de ausencia.`,
   }),
 
-  ausenciaCargadaPorAdmin: (tipo, requiereComprobante) => ({
+  ausenciaCargadaPorAdmin: (tipo, requiereComprobante, plazoHoras = 48) => ({
     titulo: '📋 Se registró tu ausencia',
     cuerpo: requiereComprobante
-      ? `${tipo}. Subí el certificado desde Ausencias (tenés 48 hs).`
+      ? `${tipo}. Cuando puedas, subí el comprobante desde Ausencias (tenés ${plazoHoras > 48 ? Math.round(plazoHoras / 24) + ' días' : plazoHoras + ' hs'}).`
       : `${tipo}. Podés verla en Ausencias.`,
   }),
 
@@ -238,7 +238,7 @@ const notif = {
 
   certificadoVencido: (nombre) => ({
     titulo: `⚠️ ${nombre} no subió el certificado`,
-    cuerpo: 'Venció el plazo de 48 hs.',
+    cuerpo: 'Venció el plazo para subirlo.',
   }),
 };
 

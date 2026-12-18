@@ -109,6 +109,10 @@ body{font-family:var(--font);background:var(--bg);color:var(--text);min-height:1
 @keyframes slideUp{from{transform:translateY(40px);opacity:0;}to{transform:translateY(0);opacity:1;}}
 .modal-handle{width:40px;height:4px;background:var(--border);border-radius:2px;margin:0 auto 20px;}
 .modal-title{font-size:18px;font-weight:700;margin-bottom:20px;}
+.aus-tipos{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px}
+.aus-tipo{display:flex;flex-direction:column;align-items:center;gap:4px;padding:10px 4px;border:1.5px solid var(--border);border-radius:12px;background:transparent;color:var(--text);font-size:12px;line-height:1.2;cursor:pointer;text-align:center;font-family:inherit}
+.aus-tipo .ico{font-size:24px}
+.aus-tipo.sel{border-color:var(--accent,#00d4ff);background:rgba(0,212,255,.12);font-weight:600}
 .verification-steps{margin:16px 0;}
 .vstep{display:flex;align-items:center;gap:12px;padding:12px;border-radius:var(--radius-sm);margin-bottom:8px;background:var(--bg3);font-size:14px;transition:all 0.3s;}
 .vstep.done{background:rgba(0,230,118,0.1);color:var(--green);}
@@ -1102,9 +1106,14 @@ body{font-family:var(--font);background:var(--bg);color:var(--text);min-height:1
   <div class="modal">
     <div class="modal-handle"></div>
     <div class="modal-title" id="modal-ausencia-titulo">Solicitar ausencia / permiso</div>
-    <div class="form-group"><label>Tipo</label><select id="aus-tipo" onchange="actualizarAyudaCertificado('aus')"><option value="tramite_personal">📋 Trámite personal</option><option value="enfermedad_leve">😷 Enfermedad leve</option><option value="enfermedad_certificada">🏥 Enfermedad con certificado médico</option><option value="emergencia">🚨 Emergencia</option><option value="licencia_matrimonio">💍 Licencia por matrimonio</option><option value="licencia_nacimiento">👶 Nacimiento de hijo</option><option value="licencia_fallecimiento">🖤 Fallecimiento de familiar</option><option value="licencia_examen">📚 Examen</option></select></div>
+<div class="form-group"><label>¿Qué pasó?</label>
+      <div class="aus-tipos" id="aus-tipos"></div>
+      <select id="aus-tipo" onchange="cambioTipoAusencia('aus')" style="display:none"><option value="tramite_personal">📋 Trámite personal</option><option value="enfermedad_leve">😷 Enfermedad leve</option><option value="enfermedad_certificada">🏥 Enfermedad con certificado médico</option><option value="emergencia">🚨 Emergencia</option><option value="licencia_matrimonio">💍 Licencia por matrimonio</option><option value="licencia_nacimiento">👶 Nacimiento de hijo</option><option value="licencia_fallecimiento">🖤 Fallecimiento de familiar</option><option value="licencia_examen">📚 Examen</option></select></div>
+    <div class="form-group" id="aus-grupo-parentesco" style="display:none"><label>¿Quién falleció?</label>
+      <div class="aus-tipos" id="aus-parentescos"></div></div>
+    <div id="aus-dias-ayuda" style="display:none;font-size:12px;color:var(--text2);background:var(--surface2,rgba(255,255,255,.05));border-radius:8px;padding:8px 10px;margin:-6px 0 12px"></div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
-      <div class="form-group"><label>Desde</label><input type="date" id="aus-desde"></div>
+      <div class="form-group"><label>Desde</label><input type="date" id="aus-desde" onchange="sugerirHastaAusencia('aus')"></div>
       <div class="form-group"><label>Hasta</label><input type="date" id="aus-hasta"></div>
     </div>
     <div class="form-group"><label>Descripción</label><textarea id="aus-descripcion" placeholder="Explicá brevemente el motivo..."></textarea></div>
@@ -1189,9 +1198,14 @@ body{font-family:var(--font);background:var(--bg);color:var(--text);min-height:1
     <div class="modal-title">Registrar ausencia de un empleado</div>
     <div style="font-size:12px;color:var(--text3);margin-bottom:12px">Para cuando avisó por WhatsApp, teléfono o en persona: queda registrado cuándo y cómo avisó.</div>
     <div class="form-group"><label>Empleado</label><select id="ausa-empleado"></select></div>
-    <div class="form-group"><label>Tipo</label><select id="ausa-tipo" onchange="actualizarAyudaCertificado('ausa')"></select></div>
+<div class="form-group"><label>¿Qué pasó?</label>
+      <div class="aus-tipos" id="ausa-tipos"></div>
+      <select id="ausa-tipo" onchange="cambioTipoAusencia('ausa')" style="display:none"></select></div>
+    <div class="form-group" id="ausa-grupo-parentesco" style="display:none"><label>¿Quién falleció?</label>
+      <div class="aus-tipos" id="ausa-parentescos"></div></div>
+    <div id="ausa-dias-ayuda" style="display:none;font-size:12px;color:var(--text2);background:var(--surface2,rgba(255,255,255,.05));border-radius:8px;padding:8px 10px;margin:-6px 0 12px"></div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
-      <div class="form-group"><label>Desde</label><input type="date" id="ausa-desde"></div>
+      <div class="form-group"><label>Desde</label><input type="date" id="ausa-desde" onchange="sugerirHastaAusencia('ausa')"></div>
       <div class="form-group"><label>Hasta</label><input type="date" id="ausa-hasta"></div>
     </div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
@@ -1201,6 +1215,8 @@ body{font-family:var(--font);background:var(--bg);color:var(--text);min-height:1
     <div class="form-group"><label>Descripción</label><textarea id="ausa-descripcion" placeholder="Ej.: fue al médico por una dolencia, trae certificado"></textarea></div>
     <div class="form-group"><label>Certificado o comprobante (si ya lo tenés)</label><input type="file" id="ausa-archivo" accept="image/*,application/pdf">
       <div id="ausa-ayuda-cert" style="font-size:12px;color:var(--text3);margin-top:6px"></div></div>
+    <label style="display:flex;gap:8px;align-items:flex-start;font-size:13px;margin-bottom:14px;cursor:pointer"><input type="checkbox" id="ausa-aprobar" checked style="margin-top:2px">
+      <span>Aprobar ahora<br><span style="font-size:12px;color:var(--text3)">Queda aprobada y el día no cuenta como falta. Destildalo si querés revisarla después en Pendientes.</span></span></label>
     <div style="display:flex;gap:8px">
       <button class="btn btn-secondary" onclick="cerrarModal('modal-ausencia-admin')">Cancelar</button>
       <button class="btn btn-primary" id="ausa-guardar" onclick="enviarAusenciaAdmin()">Registrar</button>
@@ -2074,7 +2090,9 @@ function renderBancoHoras(bh) {
   const hoy = new Date();
   document.getElementById('banco-mes').textContent = hoy.toLocaleString('es-AR',{month:'long',year:'numeric'});
   document.getElementById('banco-trabajadas').textContent = Number(bh.horas_trabajadas||0).toFixed(1) + 'h';
-  document.getElementById('banco-convenio').textContent = Number(bh.horas_convenio||0) + 'h';
+  const horasLic = Number(bh.horas_ausencia||0);
+  document.getElementById('banco-convenio').textContent = Number(bh.horas_convenio||0) + 'h' +
+    (horasLic > 0 ? ` (${Math.round((Number(bh.horas_convenio||0)+horasLic)*10)/10} − ${horasLic.toFixed(1)} de licencia)` : '');
   // El balance viene "a la fecha" del servidor: contra lo esperado hasta ayer,
   // no contra las horas del mes completo (antes el día 1 marcaba -178).
   const espEl = document.getElementById('banco-esperadas');
@@ -2136,13 +2154,13 @@ async function cargarMisAusencias() {
     cont.innerHTML = data.map(a => `
       <div style="padding:12px 0;border-bottom:1px solid var(--border)">
         <div style="display:flex;justify-content:space-between;align-items:center">
-          <span style="font-size:14px;font-weight:600">${a.tipo.replace(/_/g,' ')}</span>
+          <span style="font-size:14px;font-weight:600">${(TIPOS_AUSENCIA_BOTONES.find(t => t[0] === a.tipo)||[0,'',a.tipo.replace(/_/g,' ')]).slice(1).join(' ')}${a.parentesco?' ('+(PARENTESCO_TXT[a.parentesco]||'').toLowerCase()+')':''}</span>
           <span class="badge ${est[a.estado]||'badge-gray'}">${a.estado}</span>
         </div>
         <div style="font-size:12px;color:var(--text2);margin-top:4px">${String(a.fecha_inicio).slice(0,10)} → ${String(a.fecha_fin).slice(0,10)}</div>
         ${a.observacion_admin ? '<div style="font-size:12px;color:var(--text3);margin-top:4px">'+escHtml(a.observacion_admin)+'</div>' : ''}
-        ${a.certificado_requerido || a.certificados ? `<div style="font-size:12px;margin-top:6px">${estadoCertificadoHtml(a)}</div>` : ''}
-        ${a.estado !== 'rechazada' ? `<button class="btn btn-sm btn-secondary" style="margin-top:8px" onclick="elegirYSubirCertificado(${a.id}, cargarMisAusencias)">📎 ${a.certificados ? 'Agregar otro archivo' : 'Subir certificado'}</button>` : ''}
+        ${(a.certificado_requerido || a.certificados) && !['rechazada','anulada'].includes(a.estado) ? `<div style="font-size:12px;margin-top:6px">${estadoCertificadoHtml(a)}</div>` : ''}
+        ${!['rechazada','anulada'].includes(a.estado) ? `<button class="btn btn-sm btn-secondary" style="margin-top:8px" onclick="elegirYSubirCertificado(${a.id}, cargarMisAusencias)">📎 ${a.certificados ? 'Agregar otro archivo' : 'Subir certificado'}</button>` : ''}
       </div>
     `).join('');
     actualizarBannerCertificado();
@@ -2836,10 +2854,81 @@ function fechaLocalHoy() {
   return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
 }
 
+// Tipos de ausencia como botones grandes (18/12/2026). El <select> oculto sigue
+// siendo el que se lee al enviar. Días sugeridos: Ley de Contrato de Trabajo,
+// art. 158 (igual que src/services/ausenciasService.js).
+const TIPOS_AUSENCIA_BOTONES = [
+  ['enfermedad_leve','😷','Enfermedad'], ['enfermedad_certificada','🏥','Enfermedad con certificado'],
+  ['tramite_personal','📋','Trámite personal'], ['emergencia','🚨','Emergencia'],
+  ['licencia_fallecimiento','🖤','Fallecimiento de familiar'], ['licencia_nacimiento','👶','Nacimiento de hijo'],
+  ['licencia_matrimonio','💍','Matrimonio'], ['licencia_examen','📚','Examen'],
+];
+const PARENTESCOS_AUS = [['padre_madre','Padre o madre',3],['conyuge','Cónyuge o conviviente',3],['hijo','Hijo o hija',3],['hermano','Hermano o hermana',1],['otro','Otro familiar',null]];
+const DIAS_LICENCIA_AUS = {licencia_matrimonio:10, licencia_nacimiento:2, licencia_examen:2};
+const PARENTESCO_TXT = Object.fromEntries(PARENTESCOS_AUS.map(p => [p[0], p[1]]));
+const _parentescoAus = {};
+
+function prepararTiposAusencia(prefijo, tipoInicial) {
+  const cont = document.getElementById(prefijo + '-tipos');
+  cont.innerHTML = TIPOS_AUSENCIA_BOTONES.map(([v, ico, txt]) =>
+    `<button type="button" class="aus-tipo" data-v="${v}" onclick="elegirTipoAusencia('${prefijo}','${v}')"><span class="ico">${ico}</span>${txt}</button>`).join('');
+  document.getElementById(prefijo + '-parentescos').innerHTML = PARENTESCOS_AUS.map(([v, txt]) =>
+    `<button type="button" class="aus-tipo" data-v="${v}" onclick="elegirParentesco('${prefijo}','${v}')">${txt}</button>`).join('');
+  _parentescoAus[prefijo] = null;
+  elegirTipoAusencia(prefijo, tipoInicial);
+}
+
+function elegirTipoAusencia(prefijo, tipo) {
+  document.getElementById(prefijo + '-tipo').value = tipo;
+  document.querySelectorAll('#' + prefijo + '-tipos .aus-tipo').forEach(b => b.classList.toggle('sel', b.dataset.v === tipo));
+  cambioTipoAusencia(prefijo);
+}
+
+function elegirParentesco(prefijo, v) {
+  _parentescoAus[prefijo] = v;
+  document.querySelectorAll('#' + prefijo + '-parentescos .aus-tipo').forEach(b => b.classList.toggle('sel', b.dataset.v === v));
+  sugerirHastaAusencia(prefijo);
+}
+
+function cambioTipoAusencia(prefijo) {
+  const tipo = document.getElementById(prefijo + '-tipo').value;
+  document.getElementById(prefijo + '-grupo-parentesco').style.display = tipo === 'licencia_fallecimiento' ? '' : 'none';
+  actualizarAyudaCertificado(prefijo);
+  sugerirHastaAusencia(prefijo);
+}
+
+// Completa "Hasta" con los días corridos que corresponden y lo explica.
+function sugerirHastaAusencia(prefijo) {
+  const tipo = document.getElementById(prefijo + '-tipo').value;
+  const ayuda = document.getElementById(prefijo + '-dias-ayuda');
+  const desde = document.getElementById(prefijo + '-desde').value;
+  let dias = null, txt = '';
+  if (tipo === 'licencia_fallecimiento') {
+    const p = PARENTESCOS_AUS.find(x => x[0] === _parentescoAus[prefijo]);
+    if (!p) txt = 'Elegí el parentesco y se completan los días que corresponden.';
+    else if (p[2] == null) txt = 'Para otros familiares la ley no fija días: poné las fechas que acordaron.';
+    else { dias = p[2]; txt = `Corresponde${dias > 1 ? 'n' : ''} ${dias} día${dias > 1 ? 's' : ''} corrido${dias > 1 ? 's' : ''} por ${p[1].toLowerCase()} (Ley de Contrato de Trabajo, art. 158).`; }
+  } else if (DIAS_LICENCIA_AUS[tipo]) {
+    dias = DIAS_LICENCIA_AUS[tipo];
+    txt = `Corresponden ${dias} días corridos${tipo === 'licencia_examen' ? ' por examen' : ''} (Ley de Contrato de Trabajo, art. 158).`;
+  }
+  ayuda.style.display = txt ? '' : 'none';
+  if (dias && desde) {
+    const d = new Date(desde + 'T12:00:00');
+    d.setDate(d.getDate() + dias - 1);
+    const hasta = d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+    document.getElementById(prefijo + '-hasta').value = hasta;
+    txt += ` Se completó hasta el ${hasta.split('-').reverse().join('/')}; si el convenio da más días, cambialo.`;
+  }
+  ayuda.textContent = txt;
+}
+
 function actualizarAyudaCertificado(prefijo) {
   const tipo = document.getElementById(prefijo + '-tipo').value;
   const ayuda = document.getElementById(prefijo + '-ayuda-cert');
-  ayuda.textContent = TIPOS_CON_COMPROBANTE.includes(tipo)
+  ayuda.textContent = tipo === 'licencia_fallecimiento'
+    ? 'Hace falta el acta o certificado de defunción. No hay apuro: hay 7 días para subirlo desde Ausencias.'
+    : TIPOS_CON_COMPROBANTE.includes(tipo)
     ? 'Este tipo necesita certificado o comprobante: si no lo tenés ahora, hay 48 hs para subirlo desde Ausencias. No hace falta poner el diagnóstico.'
     : 'Opcional. No hace falta poner el diagnóstico en la descripción.';
   ayuda.style.color = TIPOS_CON_COMPROBANTE.includes(tipo) ? 'var(--orange)' : 'var(--text3)';
@@ -2850,7 +2939,7 @@ function abrirModalAusencia() {
   document.getElementById('aus-desde').value = hoy;
   document.getElementById('aus-hasta').value = hoy;
   document.getElementById('aus-archivo').value = '';
-  actualizarAyudaCertificado('aus');
+  prepararTiposAusencia('aus', 'enfermedad_leve');
   abrirModal('modal-ausencia');
 }
 
@@ -2926,7 +3015,9 @@ async function actualizarBannerCertificado() {
     // Solo las propias: a un admin que también ficha, /licencias/ausencias sin
     // empleado_id le devuelve las de todos los empleados.
     if (!STATE.empleadoId) { banner.style.display = 'none'; return; }
-    const faltan = (await api('/licencias/ausencias?empleado_id=' + STATE.empleadoId)).filter(a => a.certificado_requerido && !a.certificados && a.estado !== 'rechazada');
+    const faltan = (await api('/licencias/ausencias?empleado_id=' + STATE.empleadoId)).filter(a => a.certificado_requerido && !a.certificados && !['rechazada','anulada'].includes(a.estado)
+      // Fallecimiento: el cartel aparece recién en los 2 últimos días del plazo.
+      && !(a.tipo === 'licencia_fallecimiento' && a.certificado_vence_en && new Date(a.certificado_vence_en) - Date.now() > 48 * 3600000));
     if (!faltan.length) { banner.style.display = 'none'; return; }
     const a = faltan[0];
     const fecha = String(a.fecha_inicio).slice(0,10).split('-').reverse().join('/');
@@ -2958,15 +3049,16 @@ async function enviarAusencia() {
   const desc = document.getElementById('aus-descripcion').value.trim();
   const archivo = document.getElementById('aus-archivo').files[0];
   if (!desde) return toast('Seleccioná la fecha', 'error');
+  if (tipo === 'licencia_fallecimiento' && !_parentescoAus.aus) return toast('Elegí quién falleció', 'error');
   try {
-    const { ausencia } = await api('/licencias/ausencia', {method:'POST', body:JSON.stringify({tipo, fecha_inicio:desde, fecha_fin:hasta||desde, descripcion:desc, gps_lat:STATE.gpsCoords?.lat, gps_lng:STATE.gpsCoords?.lng})});
+    const { ausencia } = await api('/licencias/ausencia', {method:'POST', body:JSON.stringify({tipo, parentesco:_parentescoAus.aus, fecha_inicio:desde, fecha_fin:hasta||desde, descripcion:desc, gps_lat:STATE.gpsCoords?.lat, gps_lng:STATE.gpsCoords?.lng})});
     cerrarModal('modal-ausencia');
     let msg = 'Ausencia reportada. Pendiente de aprobación.';
     if (archivo) {
       try { await subirCertificadoAusencia(ausencia.id, archivo); msg = 'Ausencia y certificado enviados ✓'; }
       catch (e) { msg = 'Ausencia enviada, pero el certificado no se pudo subir: ' + e.message + '. Probá de nuevo desde Ausencias.'; }
     } else if (TIPOS_CON_COMPROBANTE.includes(tipo)) {
-      msg = 'Ausencia reportada. Acordate de subir el certificado (48 hs).';
+      msg = tipo === 'licencia_fallecimiento' ? 'Aviso enviado. Cuando puedas, subí el acta (tenés 7 días). Te acompañamos.' : 'Ausencia reportada. Acordate de subir el certificado (48 hs).';
     }
     toast(msg, 'success', 5000);
     cargarMisAusencias();
@@ -2978,14 +3070,14 @@ async function abrirModalAusenciaAdmin() {
   const selEmp = document.getElementById('ausa-empleado');
   selEmp.innerHTML = '<option value="">Cargando…</option>';
   document.getElementById('ausa-tipo').innerHTML = document.getElementById('aus-tipo').innerHTML;
-  document.getElementById('ausa-tipo').value = 'enfermedad_certificada';
   const hoy = fechaLocalHoy();
   document.getElementById('ausa-desde').value = hoy;
   document.getElementById('ausa-hasta').value = hoy;
+  document.getElementById('ausa-aprobar').checked = true;
   document.getElementById('ausa-aviso').value = '';
   document.getElementById('ausa-descripcion').value = '';
   document.getElementById('ausa-archivo').value = '';
-  actualizarAyudaCertificado('ausa');
+  prepararTiposAusencia('ausa', 'enfermedad_certificada');
   abrirModal('modal-ausencia-admin');
   try {
     const emps = (await api('/config/empleados')).filter(e => e.activo !== false);
@@ -3005,14 +3097,16 @@ async function enviarAusenciaAdmin() {
   const archivo = document.getElementById('ausa-archivo').files[0];
   if (!empleadoId) return toast('Elegí el empleado', 'error');
   if (!desde) return toast('Seleccioná la fecha', 'error');
+  if (tipo === 'licencia_fallecimiento' && !_parentescoAus.ausa) return toast('Elegí quién falleció', 'error');
   const btn = document.getElementById('ausa-guardar');
   btn.disabled = true;
   try {
     const { ausencia } = await api('/licencias/ausencia', {method:'POST', body:JSON.stringify({
-      empleado_id: Number(empleadoId), tipo, fecha_inicio: desde, fecha_fin: hasta || desde,
+      empleado_id: Number(empleadoId), tipo, parentesco: _parentescoAus.ausa, aprobar: document.getElementById('ausa-aprobar').checked,
+      fecha_inicio: desde, fecha_fin: hasta || desde,
       canal_aviso: canal, aviso_recibido_en: aviso ? new Date(aviso).toISOString() : null, descripcion: desc,
     })});
-    let msg = 'Ausencia registrada ✓';
+    let msg = ausencia.estado === 'aprobada' ? 'Ausencia registrada y aprobada ✓' : 'Ausencia registrada ✓';
     if (archivo) {
       try { await subirCertificadoAusencia(ausencia.id, archivo); msg = 'Ausencia y certificado registrados ✓'; }
       catch (e) { msg = 'Ausencia registrada, pero el certificado no se pudo subir: ' + e.message; }
@@ -3514,7 +3608,7 @@ async function cargarPendientesAdmin() {
     contA.innerHTML = aus.length ? aus.map(a => `
       <div class="card" style="margin-bottom:12px">
         <div style="font-size:14px;font-weight:600">${a.nombre} ${a.apellido}</div>
-        <div style="font-size:13px;color:var(--text2);margin:6px 0">${tiposAus[a.tipo]||a.tipo} · ${String(a.fecha_inicio).slice(0,10).split('-').reverse().join('/')}${a.fecha_fin!==a.fecha_inicio?' → '+String(a.fecha_fin).slice(0,10).split('-').reverse().join('/'):''}
+        <div style="font-size:13px;color:var(--text2);margin:6px 0">${tiposAus[a.tipo]||a.tipo}${a.parentesco?' ('+(PARENTESCO_TXT[a.parentesco]||a.parentesco).toLowerCase()+')':''} · ${String(a.fecha_inicio).slice(0,10).split('-').reverse().join('/')}${a.fecha_fin!==a.fecha_inicio?' → '+String(a.fecha_fin).slice(0,10).split('-').reverse().join('/'):''}
         </div>
         ${a.descripcion?'<div style="font-size:12px;color:var(--text3)">'+escHtml(a.descripcion)+'</div>':''}
         <div style="font-size:12px;color:var(--text3);margin-top:4px">${textoAvisoAusencia(a)}</div>
@@ -3531,7 +3625,7 @@ async function cargarPendientesAdmin() {
     // Seguimiento de certificados (aunque la ausencia ya esté aprobada).
     const d30 = new Date(Date.now() - 30 * 86400000);
     const desde30 = d30.getFullYear() + '-' + String(d30.getMonth()+1).padStart(2,'0') + '-' + String(d30.getDate()).padStart(2,'0');
-    const conCert = (await api('/licencias/ausencias?certificado=1&desde=' + desde30)).filter(a => a.estado !== 'rechazada');
+    const conCert = (await api('/licencias/ausencias?certificado=1&desde=' + desde30)).filter(a => !['rechazada','anulada'].includes(a.estado));
     // Una ausencia ya aprobada a la que le falta el certificado sigue siendo
     // algo a seguir: cuenta como pendiente (si no, "Todo validado" la oculta).
     const faltanCert = conCert.filter(a => a.estado !== 'pendiente' && !a.certificados).length;
@@ -3942,6 +4036,7 @@ function renderReporteMensual(data, esFirmado) {
       <div class="info-row"><span class="lbl">Días externo/cliente</span><span class="val">🚗 ${t.dias_externo}</span></div>
       <div class="info-row"><span class="lbl">Horas trabajadas</span><span class="val">${t.horas_trabajadas}h</span></div>
       <div class="info-row"><span class="lbl">Horas según convenio</span><span class="val">${t.horas_convenio}h</span></div>
+      ${Number(t.horas_ausencia) > 0 ? `<div class="info-row"><span class="lbl">Licencias pagas (ya descontadas del convenio)</span><span class="val">${t.horas_ausencia}h</span></div>` : ''}
       <div class="info-row"><span class="lbl">% cumplimiento de horas</span><span class="val">${t.porcentaje_cumplimiento_horas!=null?t.porcentaje_cumplimiento_horas+'%':'--'}</span></div>
       <div class="info-row"><span class="lbl">Balance del mes</span><span class="val" style="color:${balanceColor}">${balanceTxt}</span></div>
       <div class="info-row"><span class="lbl">Horas extra</span><span class="val" style="color:var(--orange)">${t.horas_extra}h</span></div>
