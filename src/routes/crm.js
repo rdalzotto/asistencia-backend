@@ -78,13 +78,15 @@ router.patch('/contactos/:id', auth, async (req, res) => {
 
 // ─── Planilla de asistencia de una capacitación (constancia de visita) ───────
 // POST /api/crm/capacitaciones/planilla { destino_id, fecha, origen_id, fotos: [dataURL JPEG] }
+//   o { origen_id, envio_id, agregar: true, fotos } para sumar hojas a la ya enviada (22/12/2026).
 // Crea en el Sistema de Gestión la capacitación con la planilla firmada.
 const ORIGEN_RE = /^[A-Za-z0-9:_-]{1,100}$/;
 router.post('/capacitaciones/planilla', auth, async (req, res) => {
   try {
-    const { destino_id, fecha, origen_id, fotos } = req.body || {};
+    const { destino_id, fecha, origen_id, fotos, agregar, envio_id } = req.body || {};
     if (!ORIGEN_RE.test(String(origen_id || ''))) return res.status(400).json({ error: 'Falta el identificador de la constancia' });
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(fecha || ''))) return res.status(400).json({ error: 'Fecha inválida' });
+    if (agregar && !ORIGEN_RE.test(String(envio_id || ''))) return res.status(400).json({ error: 'Falta el identificador del envío' });
+    if (!agregar && !/^\d{4}-\d{2}-\d{2}$/.test(String(fecha || ''))) return res.status(400).json({ error: 'Fecha inválida' });
     if (!Array.isArray(fotos) || !fotos.length || fotos.length > 10) return res.status(400).json({ error: 'Mandá entre 1 y 10 fotos de la planilla' });
     const buffers = [];
     for (const f of fotos) {
@@ -92,11 +94,14 @@ router.post('/capacitaciones/planilla', auth, async (req, res) => {
       if (!m) return res.status(400).json({ error: 'Las fotos tienen que ser JPG o PNG' });
       buffers.push(Buffer.from(m[2], 'base64'));
     }
+    if (agregar) {
+      return res.json(await crm.enviarPlanillaCapacitacion({ origenId: origen_id, envioId: envio_id, agregar: true, fotos: buffers }));
+    }
     const { rows: [d] } = await db.query(
       'SELECT crm_establecimiento_id FROM public.destinos_externos WHERE empleador_id = $1 AND id = $2', [req.user.empleadorId, destino_id]);
     if (!d?.crm_establecimiento_id) return res.status(404).json({ error: 'Ese establecimiento no está vinculado al Sistema de Gestión' });
     const r = await crm.enviarPlanillaCapacitacion({
-      establecimientoId: d.crm_establecimiento_id, fecha, origenId: origen_id, tecnico: await usuarioExterno(req), fotos: buffers,
+      establecimientoId: d.crm_establecimiento_id, fecha, origenId: origen_id, envioId: origen_id, tecnico: await usuarioExterno(req), fotos: buffers,
     });
     res.json(r);
   } catch (err) { errorCrm(res, err); }

@@ -7469,8 +7469,9 @@ function cerrarConstancia() {
 const _constanciasEliminadas = new Set(); // ids eliminados en esta sesión
 async function descartarPendientesConstancia(id, origenPlanilla) {
   const exactas = ['constancia_pendiente_' + id, 'constancia_pendiente_sync_' + id, 'constancia_envio_pendiente_' + id];
-  if (origenPlanilla) exactas.push('planilla_cap_pendiente_' + origenPlanilla);
+  if (origenPlanilla) exactas.push('planilla_cap_pendiente_' + origenPlanilla, 'planilla_cap_borrador_' + origenPlanilla);
   for (const k of exactas) await ARStorage.del(k);
+  if (origenPlanilla) for (const k of await _pendientesDeOrigen(origenPlanilla)) await ARStorage.del(k);
   for (const pre of ['constancia_firma_pendiente_' + id + '_', 'constancia_pdf_pendiente_' + id + '_'])
     for (const k of await ARStorage.keys(pre)) await ARStorage.del(k);
 }
@@ -8043,78 +8044,174 @@ async function _destinoDeConstancia() {
 function _nuevoOrigenPlanilla() {
   return 'ar-' + (window.crypto?.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2));
 }
+// Varias hojas (22/12/2026, El Trébol): la cámara del teléfono saca de a una
+// foto, así que las hojas se van juntando en un borrador (con miniaturas, se
+// puede sacar una) y se mandan todas juntas con «Enviar». Si ya se mandó y
+// todavía no se confirmó la asistencia, se pueden agregar las que faltaron.
+// Las fotos nunca van dentro de la constancia (se guarda cada 20 s en el
+// servidor): quedan en la tablet hasta que se mandan.
+const MAX_HOJAS_ENVIO = 10;
+function _claveBorradorCap(origen) { return 'planilla_cap_borrador_' + origen; }
+async function _fotosBorradorCap(origen) {
+  if (!origen) return [];
+  try { return (await ARStorage.get(_claveBorradorCap(origen)))?.fotos || []; } catch (e) { return []; }
+}
 async function tomarFotosPlanillaCap(input) {
-  const files = [...(input.files || [])].slice(0, 10); input.value = '';
+  const files = [...(input.files || [])]; input.value = '';
   if (!files.length) return;
   const cap0 = CONST_STATE.datos.capacitacion;
-  if (cap0?.numero) return toast('Ya se envió (CAP-' + String(cap0.numero).padStart(4, '0') + '). Para cambiar la planilla, subila de nuevo en el Sistema de Gestión.', 'info', 5000);
-  const destinoId = await _destinoDeConstancia();
-  if (!destinoId) return avisoFijo('No se puede enviar la planilla', 'Este establecimiento no está vinculado al Sistema de Gestión. En el paso 1, elegí el establecimiento de la lista.');
-  let fotos;
-  try { fotos = []; for (const f of files) fotos.push(await _comprimirFotoPlanilla(f)); }
-  catch (e) { return toast(e.message, 'error'); }
+  if (cap0?.asistentes) return toast('Esa capacitación ya tiene la asistencia confirmada: las hojas que faltan se suben desde el Sistema de Gestión.', 'info', 6000);
+  if (!cap0?.numero && !(await _destinoDeConstancia())) return avisoFijo('No se puede enviar la planilla', 'Este establecimiento no está vinculado al Sistema de Gestión. En el paso 1, elegí el establecimiento de la lista.');
   const origen = cap0?.origen_id || _nuevoOrigenPlanilla();
-  const body = { destino_id: destinoId, fecha: CONST_STATE.datos.fecha || fechaHoyAR(), origen_id: origen, fotos };
-  await ARStorage.set('planilla_cap_pendiente_' + origen, { body, guardada: new Date().toISOString() });
-  CONST_STATE.datos.capacitacion = { origen_id: origen, hojas: fotos.length, pendiente: true };
+  const fotos = await _fotosBorradorCap(origen);
+  if (fotos.length + files.length > MAX_HOJAS_ENVIO) return toast('Se pueden mandar hasta ' + MAX_HOJAS_ENVIO + ' hojas por vez: enviá estas y después agregá las que faltan.', 'info', 6000);
+  try { for (const f of files) fotos.push(await _comprimirFotoPlanilla(f)); }
+  catch (e) { return toast(e.message, 'error'); }
+  await ARStorage.set(_claveBorradorCap(origen), { fotos, guardada: new Date().toISOString() });
+  if (!cap0?.origen_id) { CONST_STATE.datos.capacitacion = { origen_id: origen, hojas: 0 }; guardarConstanciaTrasAccion(); }
+  renderConstanciaPaso();
+  toast('Hoja ' + fotos.length + ' guardada. Sacá la siguiente o tocá «Enviar».', 'success', 3500);
+}
+async function quitarHojaBorradorCap(i) {
+  const origen = CONST_STATE.datos.capacitacion?.origen_id;
+  const fotos = await _fotosBorradorCap(origen);
+  if (!fotos[i] || !confirm('¿Quitar la hoja ' + (i + 1) + '?')) return;
+  fotos.splice(i, 1);
+  if (fotos.length) await ARStorage.set(_claveBorradorCap(origen), { fotos, guardada: new Date().toISOString() });
+  else await ARStorage.del(_claveBorradorCap(origen));
+  renderConstanciaPaso();
+}
+async function enviarBorradorCap() {
+  const cap = CONST_STATE.datos.capacitacion;
+  const origen = cap?.origen_id;
+  const fotos = await _fotosBorradorCap(origen);
+  if (!fotos.length) return;
+  const kPrimera = 'planilla_cap_pendiente_' + origen;
+  let clave;
+  if (cap.numero) {
+    // Ya existe en el Sistema de Gestión: se suman como un envío aparte.
+    const envio = _nuevoOrigenPlanilla();
+    clave = 'planilla_cap_pendiente_' + envio;
+    await ARStorage.set(clave, { body: { origen_id: origen, envio_id: envio, agregar: true, fotos }, guardada: new Date().toISOString() });
+    cap.agregando = (cap.agregando || 0) + fotos.length;
+  } else {
+    const destinoId = await _destinoDeConstancia();
+    if (!destinoId) return avisoFijo('No se puede enviar la planilla', 'Este establecimiento no está vinculado al Sistema de Gestión. En el paso 1, elegí el establecimiento de la lista.');
+    // Si la primera todavía no salió (sin señal), las hojas nuevas van en el mismo envío.
+    const p = await ARStorage.get(kPrimera);
+    const body = p?.body || { destino_id: destinoId, fecha: CONST_STATE.datos.fecha || fechaHoyAR(), origen_id: origen, fotos: [] };
+    if (body.fotos.length + fotos.length > MAX_HOJAS_ENVIO) return toast('Se pueden mandar hasta ' + MAX_HOJAS_ENVIO + ' hojas por vez. Quitá alguna y agregala cuando llegue la primera parte.', 'info', 6000);
+    body.fotos = body.fotos.concat(fotos);
+    clave = kPrimera;
+    await ARStorage.set(clave, { body, guardada: new Date().toISOString() });
+    cap.hojas = body.fotos.length; cap.pendiente = true;
+  }
+  await ARStorage.del(_claveBorradorCap(origen));
   guardarConstanciaTrasAccion();
   renderConstanciaPaso();
-  await enviarPlanillaCap(origen, true);
+  await enviarPlanillaCap(clave.slice('planilla_cap_pendiente_'.length), true);
 }
-async function enviarPlanillaCap(origen, avisar) {
-  const k = 'planilla_cap_pendiente_' + origen;
+// sufijo: el origen (primer envío) o el id de un envío de hojas agregadas.
+async function enviarPlanillaCap(sufijo, avisar) {
+  const k = 'planilla_cap_pendiente_' + sufijo;
   const p = await ARStorage.get(k);
   if (!p || p.error) return;
+  const origen = p.body.origen_id || sufijo;
   if (!navigator.onLine) { if (avisar) toast('Sin señal: la planilla queda guardada y se manda sola al volver la señal', 'info', 5000); return; }
   try {
     const r = await api('/crm/capacitaciones/planilla', { method: 'POST', body: JSON.stringify(p.body) });
     await ARStorage.del(k);
-    _aplicarEstadoPlanillaCap(origen, r, p.body.fotos.length);
-    if (avisar) toast('Planilla enviada ✓ CAP-' + String(r.numero).padStart(4, '0'), 'success');
+    _aplicarEstadoPlanillaCap(origen, r, r.hojas || p.body.fotos.length, p.body.agregar ? p.body.fotos.length : 0);
+    if (avisar) toast((p.body.agregar ? p.body.fotos.length + ' hoja(s) agregadas ✓ ' : 'Planilla enviada ✓ ') + 'CAP-' + String(r.numero).padStart(4, '0'), 'success');
   } catch (e) {
     if (esErrorDeConexion(e)) { if (avisar) toast('Sin señal: la planilla queda guardada y se manda sola al volver la señal', 'info', 5000); return; }
     p.error = e.message || 'Error'; await ARStorage.set(k, p);
     avisoFijo('⚠ La planilla no se pudo enviar', (e.message || '') + '. Quedó guardada en la tablet; revisalo y volvé a intentar desde el paso Personal.');
   }
 }
-function _aplicarEstadoPlanillaCap(origen, r, hojas) {
-  if (CONST_STATE.datos?.capacitacion?.origen_id !== origen) return;
-  CONST_STATE.datos.capacitacion = { origen_id: origen, id: r.id, numero: r.numero, estado: r.estado, asistentes: r.asistentes || 0, hojas: hojas || CONST_STATE.datos.capacitacion.hojas };
+function _aplicarEstadoPlanillaCap(origen, r, hojas, agregadas) {
+  const cap = CONST_STATE.datos?.capacitacion;
+  if (cap?.origen_id !== origen) return;
+  const agregando = Math.max(0, (cap.agregando || 0) - (agregadas || 0));
+  CONST_STATE.datos.capacitacion = { origen_id: origen, id: r.id, numero: r.numero, estado: r.estado, asistentes: r.asistentes || 0, hojas: hojas || cap.hojas, ...(agregando ? { agregando } : {}) };
   guardarConstanciaTrasAccion();
   if (CONST_PASOS[CONST_STATE.pasoActual]?.id === 'personal') renderConstanciaPaso();
+}
+async function _pendientesDeOrigen(origen) {
+  const out = [];
+  for (const k of await ARStorage.keys('planilla_cap_pendiente_')) {
+    const p = await ARStorage.get(k);
+    if (p && (p.body?.origen_id || k.slice('planilla_cap_pendiente_'.length)) === origen) out.push(k);
+  }
+  return out;
 }
 async function actualizarPlanillaCap() {
   const cap = CONST_STATE.datos.capacitacion;
   if (!cap?.origen_id) return;
-  if (cap.pendiente) {
-    const p = await ARStorage.get('planilla_cap_pendiente_' + cap.origen_id);
-    if (p?.error) { delete p.error; await ARStorage.set('planilla_cap_pendiente_' + cap.origen_id, p); }
-    if (p) return enviarPlanillaCap(cap.origen_id, true);
+  const pend = await _pendientesDeOrigen(cap.origen_id);
+  if (pend.length) {
+    for (const k of pend) {
+      const p = await ARStorage.get(k);
+      if (p?.error) { delete p.error; await ARStorage.set(k, p); }
+      await enviarPlanillaCap(k.slice('planilla_cap_pendiente_'.length), true);
+    }
+    return;
   }
+  if (!cap.numero) return;
   try { _aplicarEstadoPlanillaCap(cap.origen_id, await api('/crm/capacitaciones/planilla/' + encodeURIComponent(cap.origen_id)), cap.hojas); toast('Actualizado', 'success'); }
   catch (e) { toast(esErrorDeConexion(e) ? 'Sin señal' : (e.message || 'No se pudo consultar'), 'error'); }
 }
 async function procesarPlanillasCapPendientes() {
   let keys = [];
   try { keys = await ARStorage.keys('planilla_cap_pendiente_'); } catch (e) { return; }
-  for (const k of keys) await enviarPlanillaCap(k.slice('planilla_cap_pendiente_'.length), false);
+  // Primero los envíos que crean la capacitación, después las hojas agregadas.
+  const primero = [], despues = [];
+  for (const k of keys) ((await ARStorage.get(k))?.body?.agregar ? despues : primero).push(k);
+  for (const k of [...primero, ...despues]) await enviarPlanillaCap(k.slice('planilla_cap_pendiente_'.length), false);
 }
 function _textoPlanillaCap(cap) {
   if (!cap?.origen_id) return '';
-  if (cap.numero) return 'Capacitación CAP-' + String(cap.numero).padStart(4, '0') + ' en el Sistema de Gestión: '
-    + (cap.asistentes ? cap.asistentes + ' asistentes confirmados' : 'asistentes según la planilla firmada (a confirmar)') + '.';
-  return 'Planilla de asistencia firmada (' + (cap.hojas || 1) + ' hoja' + ((cap.hojas || 1) > 1 ? 's' : '') + ') pendiente de envío al Sistema de Gestión.';
+  const hojas = cap.hojas || 0, nh = hojas + ' hoja' + (hojas === 1 ? '' : 's');
+  if (cap.numero) return 'Capacitación CAP-' + String(cap.numero).padStart(4, '0') + ' en el Sistema de Gestión (planilla de ' + nh + '): '
+    + (cap.asistentes ? cap.asistentes + ' asistentes confirmados' : 'asistentes según la planilla firmada (a confirmar)') + '.'
+    + (cap.agregando ? ' ' + cap.agregando + ' hoja(s) más pendientes de envío.' : '');
+  if (cap.pendiente) return 'Planilla de asistencia firmada (' + nh + ') pendiente de envío al Sistema de Gestión.';
+  return '';
+}
+async function _pintarBorradorCap() {
+  const caja = document.getElementById('borrador-planilla-cap');
+  if (!caja) return;
+  const cap = CONST_STATE.datos.capacitacion;
+  const fotos = await _fotosBorradorCap(cap?.origen_id);
+  if (!fotos.length) { caja.innerHTML = ''; return; }
+  caja.innerHTML = `<div style="font-size:12px;font-weight:600;margin:6px 0 4px">Hojas sin enviar: ${fotos.length}</div>`
+    + `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">`
+    + fotos.map((f, i) => `<div style="position:relative"><img src="${f}" alt="Hoja ${i + 1}" style="width:64px;height:84px;object-fit:cover;border-radius:6px;border:1px solid var(--border)">`
+      + `<span style="position:absolute;left:3px;bottom:3px;background:rgba(0,0,0,.6);color:#fff;font-size:10px;padding:0 4px;border-radius:4px">${i + 1}</span>`
+      + `<button onclick="quitarHojaBorradorCap(${i})" title="Quitar" style="position:absolute;top:-6px;right:-6px;width:22px;height:22px;border-radius:50%;border:none;background:var(--red,#c0392b);color:#fff;font-size:12px;line-height:22px;padding:0">✕</button></div>`).join('')
+    + `</div><button onclick="enviarBorradorCap()" class="btn btn-primary btn-sm">📤 ${cap?.numero ? 'Agregar ' + fotos.length + ' hoja' + (fotos.length === 1 ? '' : 's') + ' a CAP-' + String(cap.numero).padStart(4, '0') : 'Enviar planilla (' + fotos.length + ' hoja' + (fotos.length === 1 ? '' : 's') + ')'}</button>`;
 }
 function _htmlPlanillaCap() {
   const cap = CONST_STATE.datos.capacitacion;
+  const texto = _textoPlanillaCap(cap);
   let h = `<div style="background:var(--bg3);border-radius:8px;padding:10px;margin-bottom:16px"><div style="font-size:13px;font-weight:700">📋 Capacitación: planilla de asistencia</div>`;
-  if (!cap?.origen_id) {
-    h += `<div style="font-size:12px;color:var(--text2);margin:4px 0 8px">Si fue una capacitación, sacale una foto a la planilla firmada (una por hoja) en vez de cargar a cada persona. Va al Sistema de Gestión, que la lee y arma la asistencia.</div>`;
+  if (!texto) {
+    h += `<div style="font-size:12px;color:var(--text2);margin:4px 0 8px">Si fue una capacitación, sacale una foto a cada hoja de la planilla firmada (de a una; se van juntando) y al final tocá «Enviar». Va al Sistema de Gestión, que la lee y arma la asistencia.</div>`;
   } else {
-    h += `<div style="font-size:12px;margin:4px 0 8px;color:${cap.numero ? 'var(--green)' : 'var(--text2)'}">${escHtml(_textoPlanillaCap(cap))}</div>`
-      + `<button onclick="actualizarPlanillaCap()" class="btn btn-secondary btn-sm" style="margin-bottom:6px">${cap.numero ? '↻ Ver asistentes confirmados' : '↻ Enviar ahora'}</button>`;
+    h += `<div style="font-size:12px;margin:4px 0 8px;color:${cap.numero ? 'var(--green)' : 'var(--text2)'}">${escHtml(texto)}</div>`
+      + `<button onclick="actualizarPlanillaCap()" class="btn btn-secondary btn-sm" style="margin-bottom:6px">${cap.numero && !cap.agregando ? '↻ Ver asistentes confirmados' : '↻ Enviar ahora'}</button>`;
   }
-  if (!cap?.numero) h += `<label class="btn btn-primary btn-sm" style="cursor:pointer;display:inline-block">📷 ${cap?.origen_id ? 'Sacar las fotos de nuevo' : 'Foto de la planilla firmada'}<input type="file" accept="image/*" capture="environment" multiple hidden onchange="tomarFotosPlanillaCap(this)"></label>`;
+  h += `<div id="borrador-planilla-cap"></div>`;
+  if (!cap?.asistentes) {
+    const otra = cap?.numero ? '➕ Foto de una hoja que faltó' : '📷 Foto de una hoja';
+    h += `<div style="display:flex;flex-wrap:wrap;gap:6px">`
+      + `<label class="btn btn-primary btn-sm" style="cursor:pointer;display:inline-block">${otra}<input type="file" accept="image/*" capture="environment" hidden onchange="tomarFotosPlanillaCap(this)"></label>`
+      + `<label class="btn btn-secondary btn-sm" style="cursor:pointer;display:inline-block">🖼 Elegir de la galería<input type="file" accept="image/*" multiple hidden onchange="tomarFotosPlanillaCap(this)"></label>`
+      + `</div>`;
+  } else {
+    h += `<div style="font-size:11px;color:var(--text2)">Si faltó alguna hoja, subila en el Sistema de Gestión (Capacitaciones → CAP-${String(cap.numero).padStart(4, '0')}).</div>`;
+  }
+  setTimeout(_pintarBorradorCap, 0);
   return h + '</div>';
 }
 

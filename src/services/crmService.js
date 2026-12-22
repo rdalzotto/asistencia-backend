@@ -90,12 +90,15 @@ async function enviarDocumento(body) {
 // constancia de visita (15/12/2026). El CRM crea la capacitación con la
 // planilla guardada; allá se lee con la IA y se confirma la asistencia.
 // fotos: Buffers JPEG/PNG. origenId: id estable de la constancia (el reenvío no duplica).
-async function enviarPlanillaCapacitacion({ establecimientoId, fecha, origenId, tecnico, fotos }) {
+// agregar + envioId: suma hojas a la planilla ya enviada de esa constancia (22/12/2026).
+async function enviarPlanillaCapacitacion({ establecimientoId, fecha, origenId, envioId, agregar, tecnico, fotos }) {
   const { url, token } = config();
   const form = new FormData();
-  form.append('establecimientoId', establecimientoId);
-  form.append('fecha', fecha);
+  form.append('establecimientoId', establecimientoId || '');
+  form.append('fecha', fecha || '');
   form.append('origenId', origenId);
+  if (envioId) form.append('envioId', envioId);
+  if (agregar) form.append('agregar', '1');
   if (tecnico) form.append('tecnico', tecnico);
   fotos.forEach((b, i) => form.append('archivo', new Blob([b], { type: 'image/jpeg' }), `hoja-${i + 1}.jpg`));
   const resp = await fetch(url + '/capacitaciones/planilla', {
