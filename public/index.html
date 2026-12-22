@@ -8199,7 +8199,7 @@ function _htmlPlanillaCap() {
   const texto = _textoPlanillaCap(cap);
   let h = `<div style="background:var(--bg3);border-radius:8px;padding:10px;margin-bottom:16px"><div style="font-size:13px;font-weight:700">📋 Capacitación: planilla de asistencia</div>`;
   if (!texto) {
-    h += `<div style="font-size:12px;color:var(--text2);margin:4px 0 8px">Si fue una capacitación, sacale una foto a cada hoja de la planilla firmada (de a una; se van juntando) y al final tocá «Enviar». Va al Sistema de Gestión, que la lee y arma la asistencia.</div>`;
+    h += `<div style="font-size:12px;color:var(--text2);margin:4px 0 8px">Si fue una capacitación, sacale una foto a cada hoja de la planilla firmada (de a una; se van juntando) y al final tocá «Enviar». Va al Sistema de Gestión: se lee con la IA, se verifica, y cada persona queda con la capacitación en su historial. También sale anexada al final de la constancia.</div>`;
   } else {
     h += `<div style="font-size:12px;margin:4px 0 8px;color:${cap.numero ? 'var(--green)' : 'var(--text2)'}">${escHtml(texto)}</div>`
       + `<button onclick="actualizarPlanillaCap()" class="btn btn-secondary btn-sm" style="margin-bottom:6px">${cap.numero && !cap.agregando ? '↻ Ver asistentes confirmados' : '↻ Enviar ahora'}</button>`;
@@ -8223,7 +8223,13 @@ function _htmlPlanillaCap() {
 // permiso de trabajo, registro de inspección…): se le saca una foto a cada
 // hoja y va como anexo al final del PDF de la constancia. Las hojas se juntan
 // en un borrador y se guardan con «Anexar»; sin señal esperan en la tablet.
-const TITULOS_ANEXO = ['Entrega de EPP', 'Permiso de trabajo', 'Registro de inspección', 'Registro de capacitación de la empresa', 'Lista de verificación'];
+// Sin «capacitación»: esa planilla va al Sistema de Gestión (paso Personal), donde se lee
+// con la IA y queda en el historial de capacitaciones de cada persona (22/12/2026).
+const TITULOS_ANEXO = ['Entrega de EPP', 'Permiso de trabajo', 'Registro de inspección', 'Lista de verificación'];
+function irAPasoCapacitacion() {
+  const i = CONST_PASOS.findIndex(x => x.id === 'personal');
+  if (i >= 0) { CONST_STATE.pasoActual = i; renderConstanciaPasos(); renderConstanciaPaso(); }
+}
 let _anexoAbierto = null; // id del anexo que se está armando
 function _anexos() { return (CONST_STATE.datos.anexos = CONST_STATE.datos.anexos || []); }
 function _nuevoIdAnexo() { return 'an-' + (window.crypto?.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2)); }
@@ -8239,6 +8245,10 @@ function nuevoAnexoConstancia() {
   const sel = document.getElementById('anexo-titulo-sel'), otro = document.getElementById('anexo-titulo-otro');
   const titulo = ((sel?.value === 'otro' ? otro?.value : sel?.value) || '').trim();
   if (!titulo) return toast('Elegí o escribí qué planilla es', 'error');
+  if (/capacit/i.test(titulo)) {
+    avisoFijo('📋 La planilla de capacitación va por otro lado', 'Se carga en el paso Personal («Capacitación: planilla de asistencia»). Así va al Sistema de Gestión, se lee con la IA y, una vez confirmada, queda en el historial de capacitaciones de cada persona. Igual sale anexada al final de la constancia.');
+    return irAPasoCapacitacion();
+  }
   const a = { id: _nuevoIdAnexo(), titulo: titulo.slice(0, 120), hojas: 0 };
   _anexos().push(a); _anexoAbierto = a.id;
   guardarConstanciaTrasAccion(); renderConstanciaPaso();
@@ -8327,7 +8337,8 @@ function _htmlAnexos() {
   setTimeout(_pintarAnexos, 0);
   const lista = _anexos();
   let h = `<div style="background:var(--bg3);border-radius:8px;padding:10px;margin-top:18px"><div style="font-size:13px;font-weight:700">📎 Planillas en papel firmadas</div>
-    <div style="font-size:12px;color:var(--text2);margin:4px 0 8px">Si se usó otra planilla en papel (entrega de EPP, permiso de trabajo…), sacale una foto a cada hoja: va anexada al final del PDF de la constancia. La de capacitación se carga en el paso Personal.</div>`;
+    <div style="font-size:12px;color:var(--text2);margin:4px 0 8px">Para otras planillas en papel (entrega de EPP, permiso de trabajo…): sacale una foto a cada hoja y va anexada al final del PDF de la constancia. Quedan solo como respaldo, no van al Sistema de Gestión.</div>
+    <div style="font-size:12px;background:rgba(37,99,235,.12);border:1px solid rgba(37,99,235,.35);border-radius:6px;padding:7px 8px;margin-bottom:8px">📋 <b>¿Es una planilla de capacitación?</b> No la anexes acá: cargala en el paso Personal para que vaya al Sistema de Gestión y quede en el historial de cada persona. <button onclick="irAPasoCapacitacion()" class="btn btn-secondary btn-sm" style="margin-top:6px">Ir a la planilla de capacitación</button></div>`;
   for (const a of lista) {
     const estado = (a.hojas ? a.hojas + ' hoja' + (a.hojas === 1 ? '' : 's') + ' anexada' + (a.hojas === 1 ? '' : 's') : 'sin hojas todavía')
       + (a.pendientes ? ' · ' + a.pendientes + ' esperando señal' : '');
