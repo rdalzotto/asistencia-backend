@@ -326,6 +326,9 @@ router.get('/:id', auth, async (req, res) => {
       db.query(`SELECT * FROM public.constancia_desvios WHERE constancia_id = $1 ORDER BY numero`, [c.id]),
       db.query(`SELECT * FROM public.constancia_firmas WHERE constancia_id = $1 ORDER BY id`, [c.id]),
     ]);
+    // Las constancias guardadas antes del 22/12/2026 pueden tener selecciones repetidas.
+    const vistas = new Set();
+    selecciones.rows = selecciones.rows.filter(r => { const k = [r.categoria, r.item_id, r.texto_libre].join('|'); if (vistas.has(k)) return false; vistas.add(k); return true; });
     res.json({ ...c, selecciones: selecciones.rows, personal: personal.rows, equipos: equipos.rows, acciones: acciones.rows[0] || null, desvios: desvios.rows, firmas: firmas.rows });
   } catch (err) {
     console.error('[CONST] get error:', err.message);
@@ -560,72 +563,81 @@ router.post('/:id/firmas', auth, async (req, res) => {
 
 router.post('/:id/guardar-completo', auth, async (req, res) => {
   const { datos, selecciones, personal, equipos, acciones, desvios } = req.body;
+  // Todo en una transacción con la constancia bloqueada (22/12/2026): la tablet
+  // guarda cada 20 s y a veces se cruzan dos guardados; sin el bloqueo los dos
+  // borraban y los dos insertaban, y las selecciones salían repetidas en el PDF.
+  const cx = await db.connect();
   try {
+    await cx.query('BEGIN');
+    const { rows: [actual] } = await cx.query(
+      `SELECT estado FROM public.constancias WHERE id = $1 AND empleador_id = $2 FOR UPDATE`,
+      [req.params.id, req.user.empleadorId]
+    );
+    if (!actual) { await cx.query('ROLLBACK'); return res.status(404).json({ error: 'Constancia no encontrada' }); }
     // Bloquear edición si ya fue enviada y el usuario no es admin
-    if (req.user.rol !== 'admin') {
-      const { rows: [actual] } = await db.query(
-        `SELECT estado FROM public.constancias WHERE id = $1 AND empleador_id = $2`,
-        [req.params.id, req.user.empleadorId]
-      );
-      if (actual?.estado === 'enviada') {
-        return res.status(403).json({ error: 'Esta constancia ya fue enviada y no puede ser modificada.' });
-      }
+    if (req.user.rol !== 'admin' && actual.estado === 'enviada') {
+      await cx.query('ROLLBACK');
+      return res.status(403).json({ error: 'Esta constancia ya fue enviada y no puede ser modificada.' });
     }
     if (datos) {
       const horaIni = datos.hora_inicio || null;
       const horaFin = datos.hora_fin || null;
       const gpsLat  = datos.gps_lat  != null && datos.gps_lat  !== '' ? parseFloat(datos.gps_lat)  : null;
       const gpsLng  = datos.gps_lng  != null && datos.gps_lng  !== '' ? parseFloat(datos.gps_lng)  : null;
-      await db.query(`UPDATE public.constancias SET establecimiento_sector=COALESCE($1,establecimiento_sector), hora_inicio=COALESCE($2,hora_inicio), hora_fin=COALESCE($3,hora_fin), gps_lat=COALESCE($4,gps_lat), gps_lng=COALESCE($5,gps_lng), observaciones_generales=COALESCE($6,observaciones_generales), estado=COALESCE($7,estado), actualizado_en=NOW() WHERE id=$8 AND empleador_id=$9`,
+      await cx.query(`UPDATE public.constancias SET establecimiento_sector=COALESCE($1,establecimiento_sector), hora_inicio=COALESCE($2,hora_inicio), hora_fin=COALESCE($3,hora_fin), gps_lat=COALESCE($4,gps_lat), gps_lng=COALESCE($5,gps_lng), observaciones_generales=COALESCE($6,observaciones_generales), estado=COALESCE($7,estado), actualizado_en=NOW() WHERE id=$8 AND empleador_id=$9`,
         [datos.establecimiento_sector||null, horaIni, horaFin, gpsLat, gpsLng, datos.observaciones_generales||null, datos.estado||null, req.params.id, req.user.empleadorId]);
       if (datos.capacitacion && typeof datos.capacitacion === 'object') {
         const cap = JSON.stringify(datos.capacitacion);
-        if (cap.length <= 5000) await db.query(`UPDATE public.constancias SET capacitacion=$1 WHERE id=$2 AND empleador_id=$3`, [cap, req.params.id, req.user.empleadorId]);
+        if (cap.length <= 5000) await cx.query(`UPDATE public.constancias SET capacitacion=$1 WHERE id=$2 AND empleador_id=$3`, [cap, req.params.id, req.user.empleadorId]);
       }
     }
     if (selecciones) {
       for (const [categoria, items] of Object.entries(selecciones)) {
-        await db.query(`DELETE FROM public.constancia_selecciones WHERE constancia_id=$1 AND categoria=$2`, [req.params.id, categoria]);
+        await cx.query(`DELETE FROM public.constancia_selecciones WHERE constancia_id=$1 AND categoria=$2`, [req.params.id, categoria]);
         for (const s of items) {
-          await db.query(`INSERT INTO public.constancia_selecciones (constancia_id,categoria,item_id,texto_libre,nivel_riesgo,normativa_frente,verificacion) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+          await cx.query(`INSERT INTO public.constancia_selecciones (constancia_id,categoria,item_id,texto_libre,nivel_riesgo,normativa_frente,verificacion) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
             [req.params.id, categoria, s.item_id||null, s.texto_libre||null, s.nivel_riesgo||null, s.normativa_frente||null, verificacionJson(s)]);
         }
       }
     }
     if (personal) {
-      await db.query(`DELETE FROM public.constancia_personal WHERE constancia_id=$1`, [req.params.id]);
+      await cx.query(`DELETE FROM public.constancia_personal WHERE constancia_id=$1`, [req.params.id]);
       for (const p of personal) {
         if (!p.nombre_apellido) continue;
-        await db.query(`INSERT INTO public.constancia_personal (constancia_id,nombre_apellido,funcion_cargo,habilitacion,estado_habilitacion) VALUES ($1,$2,$3,$4,$5)`,
+        await cx.query(`INSERT INTO public.constancia_personal (constancia_id,nombre_apellido,funcion_cargo,habilitacion,estado_habilitacion) VALUES ($1,$2,$3,$4,$5)`,
           [req.params.id, p.nombre_apellido, p.funcion_cargo||null, p.habilitacion||null, p.estado_habilitacion||'conforme']);
       }
     }
     if (equipos) {
-      await db.query(`DELETE FROM public.constancia_equipos WHERE constancia_id=$1`, [req.params.id]);
+      await cx.query(`DELETE FROM public.constancia_equipos WHERE constancia_id=$1`, [req.params.id]);
       for (const e of equipos) {
         if (!e.descripcion) continue;
-        await db.query(`INSERT INTO public.constancia_equipos (constancia_id,descripcion,items_total,items_conformes,detalle) VALUES ($1,$2,$3,$4,$5)`,
+        await cx.query(`INSERT INTO public.constancia_equipos (constancia_id,descripcion,items_total,items_conformes,detalle) VALUES ($1,$2,$3,$4,$5)`,
           [req.params.id, e.descripcion, e.items_total||0, e.items_conformes||0, JSON.stringify(e.detalle||[])]);
       }
     }
     if (acciones) {
-      await db.query(`DELETE FROM public.constancia_acciones WHERE constancia_id=$1`, [req.params.id]);
-      await db.query(`INSERT INTO public.constancia_acciones (constancia_id,verificaciones,indicaciones,charla,documentacion) VALUES ($1,$2,$3,$4,$5)`,
+      await cx.query(`DELETE FROM public.constancia_acciones WHERE constancia_id=$1`, [req.params.id]);
+      await cx.query(`INSERT INTO public.constancia_acciones (constancia_id,verificaciones,indicaciones,charla,documentacion) VALUES ($1,$2,$3,$4,$5)`,
         [req.params.id, acciones.verificaciones||null, acciones.indicaciones||null, acciones.charla||null, acciones.documentacion||null]);
     }
     if (desvios) {
-      await db.query(`DELETE FROM public.constancia_desvios WHERE constancia_id=$1`, [req.params.id]);
+      await cx.query(`DELETE FROM public.constancia_desvios WHERE constancia_id=$1`, [req.params.id]);
       for (let i=0; i<desvios.length; i++) {
         const d = desvios[i];
         if (!d.titulo) continue;
-        await db.query(`INSERT INTO public.constancia_desvios (constancia_id,numero,titulo,severidad,estado,normativa_incumplida,descripcion,accion_correctiva,plazo,foto_1,foto_2,probabilidad,severidad_valor,puntaje,nivel_riesgo,peligro_ref) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+        await cx.query(`INSERT INTO public.constancia_desvios (constancia_id,numero,titulo,severidad,estado,normativa_incumplida,descripcion,accion_correctiva,plazo,foto_1,foto_2,probabilidad,severidad_valor,puntaje,nivel_riesgo,peligro_ref) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
           [req.params.id, i+1, d.titulo, riesgoDesvio(d).severidad, d.estado||'pendiente', d.normativa_incumplida||null, d.descripcion||null, d.accion_correctiva||null, d.plazo||null, d.foto_1||null, d.foto_2||null, riesgoDesvio(d).probabilidad, riesgoDesvio(d).severidad_valor, riesgoDesvio(d).puntaje, riesgoDesvio(d).nivel_riesgo, d.peligro_ref ? String(d.peligro_ref).slice(0, 200) : null]);
       }
     }
+    await cx.query('COMMIT');
     res.json({ ok: true });
   } catch (err) {
+    await cx.query('ROLLBACK').catch(() => {});
     console.error('[CONST] guardar-completo error:', err.message);
     res.status(500).json({ error: 'Error interno' });
+  } finally {
+    cx.release();
   }
 });
 

@@ -7443,7 +7443,8 @@ function cargarDatosConstanciaExistente(c) {
   // Guardar destino_id y logo del cliente (vienen del JOIN con destinos_externos)
   if (c.destino_id) CONST_STATE.destinoId = c.destino_id;
   if (c.cliente_logo_url) CONST_STATE.logoCliente = c.cliente_logo_url;
-  if (c.selecciones) c.selecciones.forEach(s => { if (!CONST_STATE.selecciones[s.categoria]) CONST_STATE.selecciones[s.categoria]=[]; CONST_STATE.selecciones[s.categoria].push({item_id:s.item_id,texto_libre:s.texto_libre,nivel_riesgo:s.nivel_riesgo,normativa_frente:s.normativa_frente,verificacion:s.verificacion||null}); });
+  if (c.creado_en) CONST_STATE.fechaConstancia = c.creado_en;
+  if (c.selecciones) c.selecciones.forEach(s => { if (!CONST_STATE.selecciones[s.categoria]) CONST_STATE.selecciones[s.categoria]=[]; if (CONST_STATE.selecciones[s.categoria].some(x => x.item_id == s.item_id && (x.texto_libre || null) === (s.texto_libre || null))) return; CONST_STATE.selecciones[s.categoria].push({item_id:s.item_id,texto_libre:s.texto_libre,nivel_riesgo:s.nivel_riesgo,normativa_frente:s.normativa_frente,verificacion:s.verificacion||null}); });
   if (c.personal?.length) CONST_STATE.personal = c.personal;
   if (c.equipos?.length) CONST_STATE.equipos = c.equipos;
   if (c.acciones) CONST_STATE.acciones = {...c.acciones};
@@ -9451,19 +9452,25 @@ async function descargarConstanciaPDF() {
 function generarHTMLConstancia() {
   const d = CONST_STATE.datos;
   const numero = document.getElementById('const-header-numero')?.textContent || '';
-  const fecha = new Date().toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit',year:'numeric'});
+  // Fecha de la visita (cuando se empezó la constancia), no la del día en que se arma el PDF.
+  const _fmtFecha = x => new Date(x).toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit',year:'numeric',timeZone:'America/Argentina/Buenos_Aires'});
+  const fecha = _fmtFecha(CONST_STATE.fechaConstancia || Date.now());
+  const fechaGenerado = _fmtFecha(Date.now());
+  const hhmm = h => h ? String(h).slice(0, 5) : '—';
+  // Las secciones se numeran según las que aparecen (antes saltaba del 2 al 4).
+  let _nSec = 0; const sec = t => `<h2>${++_nSec}. ${t}</h2>`;
   const fT = CONST_STATE.firmas.tecnico, fE = CONST_STATE.firmas.responsable_exit, fC = CONST_STATE.firmas.cliente;
   // Selecciones como texto
   const getTextos = (categoria) => (CONST_STATE.selecciones[categoria]||[]).map(s => {
     if (s.texto_libre) return s.texto_libre;
     const item = (CONST_STATE.itemsMenu[categoria]||[]).find(i=>i.id==s.item_id);
     return item ? item.texto : '';
-  }).filter(Boolean);
+  }).filter(Boolean).filter((t, i, l) => l.indexOf(t) === i);
   const tipos = getTextos('tipo_visita');
   const frentes = (CONST_STATE.selecciones.frente_trabajo||[]).map(s => {
     const item = (CONST_STATE.itemsMenu.frente_trabajo||[]).find(i=>i.id==s.item_id);
     return (item ? item.texto : s.texto_libre||'') + _resumenVerificacion(s.verificacion) + (s.nivel_riesgo?' [Riesgo '+((window.Riesgo5x5&&window.Riesgo5x5.nivelDeFrente(s.nivel_riesgo))?window.Riesgo5x5.nivelDeFrente(s.nivel_riesgo).nombre.toLowerCase():s.nivel_riesgo)+']':'') + (s.normativa_frente?' — '+s.normativa_frente:'');
-  }).filter(Boolean);
+  }).filter(Boolean).filter((t, i, l) => l.indexOf(t) === i);
   const actividades = getTextos('actividad');
   const normativas = getTextos('normativa');
   const firmaBloque = (f,titulo) => f ? `<div style="border:1px solid #ccc;border-radius:6px;padding:12px;flex:1;min-width:200px;text-align:center"><div style="font-size:11px;color:#666;margin-bottom:8px;text-transform:uppercase;font-weight:700">${titulo}</div>${f.firma_svg?`<img src="${f.firma_svg}" style="width:100%;height:80px;object-fit:contain;border:1px solid #eee;border-radius:4px;margin-bottom:8px">`:'<div style="height:80px;border:1px dashed #ccc;border-radius:4px;margin-bottom:8px;display:flex;align-items:center;justify-content:center;color:#999;font-size:12px">Sin firma</div>'}<div style="font-size:13px;font-weight:700;margin-top:4px">${f.nombre_apellido||''}</div>${f.cargo?`<div style="font-size:11px;color:#666;margin-top:2px">${f.cargo}</div>`:``}${f.matricula?`<div style="font-size:11px;color:#333;font-weight:600;margin-top:2px">${f.matricula}</div>`:``}</div>` : `<div style="border:1px dashed #ccc;border-radius:6px;padding:12px;flex:1;min-width:200px;text-align:center;color:#999"><div style="font-size:11px;text-transform:uppercase;font-weight:700;margin-bottom:8px">${titulo}</div><div style="font-size:12px">Sin firmar</div></div>`;
@@ -9511,11 +9518,11 @@ function generarHTMLConstancia() {
       <div style="font-size:10.5px;color:#555;margin-top:3px">${numero} &nbsp;·&nbsp; ${fecha}</div>
     </div>
 
-    <h2>1. Datos generales</h2>
+    ${sec('Datos generales')}
     <div class="seccion">
       <table>
-        <tr><th>Establecimiento / Sector</th><td>${d.establecimiento_sector||'—'}</td></tr>
-        <tr><th>Hora inicio</th><td style="width:22%">${d.hora_inicio||'—'}</td><th style="width:15%">Hora fin</th><td>${d.hora_fin||'—'}</td></tr>
+        <tr><th>Establecimiento / Sector</th><td colspan="3">${d.establecimiento_sector||'—'}</td></tr>
+        <tr><th>Hora inicio</th><td style="width:22%">${hhmm(d.hora_inicio)}</td><th style="width:15%">Hora fin</th><td>${hhmm(d.hora_fin)}</td></tr>
         ${d.gps_lat?`<tr><th>Coordenadas GPS</th><td colspan="3" style="font-size:11px">Lat: ${d.gps_lat} / Lng: ${d.gps_lng}${d.gps_precision_m?' (±'+d.gps_precision_m+' m)':''}</td></tr>`:''}
       </table>
       ${destinosVisita.length > 0 ? `
@@ -9526,18 +9533,18 @@ function generarHTMLConstancia() {
       </table>` : ''}
     </div>
 
-    ${tipos.length?`<div class="seccion"><h2>2. Tipo de visita</h2><div>${tipos.map(t=>`<span class="tag">✓ ${t}</span>`).join('')}</div></div>`:''}
-    ${frentes.length?`<div class="seccion"><h2>Frentes de trabajo</h2><div>${frentes.map(f=>`<span class="tag">📍 ${f}</span>`).join('')}</div></div>`:''}
-    ${CONST_STATE.datos.capacitacion?.origen_id?`<div class="seccion"><h2>Capacitación</h2><p>${escHtml(_textoPlanillaCap(CONST_STATE.datos.capacitacion))}</p></div>`:''}
-    ${CONST_STATE.personal.length?`<div class="seccion"><h2>3. Personal presente</h2><table><tr><th>Nombre y apellido</th><th>Función / cargo</th><th>Habilitación</th><th>Estado</th></tr>${CONST_STATE.personal.map(p=>`<tr><td>${p.nombre_apellido||'—'}</td><td>${p.funcion_cargo||'—'}</td><td>${p.habilitacion||'—'}</td><td>${p.estado_habilitacion||'—'}</td></tr>`).join('')}</table></div>`:''}
-    ${actividades.length?`<div class="seccion"><h2>4. Actividades realizadas</h2><div>${actividades.map(a=>`<span class="tag">✓ ${a}</span>`).join('')}</div></div>`:''}
-    ${(CONST_STATE.acciones.verificaciones||CONST_STATE.acciones.indicaciones||CONST_STATE.acciones.charla||CONST_STATE.acciones.documentacion)?`<div class="seccion"><h2>5. Acciones del asesor</h2><table>${CONST_STATE.acciones.verificaciones?`<tr><th>Verificaciones</th><td>${CONST_STATE.acciones.verificaciones}</td></tr>`:''} ${CONST_STATE.acciones.indicaciones?`<tr><th>Indicaciones</th><td>${CONST_STATE.acciones.indicaciones}</td></tr>`:''} ${CONST_STATE.acciones.charla?`<tr><th>Charla / capacitación</th><td>${CONST_STATE.acciones.charla}</td></tr>`:''} ${CONST_STATE.acciones.documentacion?`<tr><th>Documentación revisada</th><td>${CONST_STATE.acciones.documentacion}</td></tr>`:''}</table></div>`:''}
-    ${normativas.length?`<div class="seccion"><h2>6. Marco normativo</h2><div>${normativas.map(n=>`<span class="tag">⚖ ${n}</span>`).join('')}</div></div>`:''}
-    ${d.observaciones_generales?`<div class="seccion"><h2>7. Observaciones generales</h2><p style="border:1px solid #ddd;border-radius:6px;padding:7px 10px;background:#fafafa;margin:0">${d.observaciones_generales}</p></div>`:''}
-    ${CONST_STATE.desvios.length?`<h2>8. Desvíos detectados</h2>${CONST_STATE.desvios.map((dev,i)=>`<div class="seccion" style="border:1px solid ${pdfRiesgoDesvio(dev).borde};border-radius:6px;padding:10px 12px;margin-bottom:8px;page-break-inside:avoid"><div style="font-weight:700;font-size:12.5px">Desvío N° ${i+1}: ${dev.titulo}</div>${pdfRiesgoDesvio(dev).html}<div style="font-size:11px;color:#666;margin:3px 0">Estado: ${dev.estado}${dev.normativa_incumplida?' · Normativa: '+dev.normativa_incumplida:''}</div>${dev.descripcion?`<p style="margin:5px 0;font-size:12px">${dev.descripcion}</p>`:''} ${dev.accion_correctiva?`<p style="margin:3px 0;font-size:12px"><strong>Acción correctiva:</strong> ${dev.accion_correctiva}</p>`:''} ${dev.plazo?`<p style="margin:3px 0;font-size:12px"><strong>Plazo:</strong> ${dev.plazo}</p>`:''}${(dev.foto_1||dev.foto_2)?`<div style="display:flex;gap:8px;margin-top:6px">${[dev.foto_1,dev.foto_2].filter(Boolean).map(f=>`<img src="${f}" style="width:48%;max-height:220px;object-fit:contain;border:1px solid #ddd;border-radius:4px">`).join('')}</div>`:''}</div>`).join('')}`:''}
-    <div class="seccion"><h2>9. Firmas</h2>
+    ${tipos.length?`<div class="seccion">${sec('Tipo de visita')}<div>${tipos.map(t=>`<span class="tag">✓ ${t}</span>`).join('')}</div></div>`:''}
+    ${frentes.length?`<div class="seccion">${sec('Frentes de trabajo')}<div>${frentes.map(f=>`<span class="tag">📍 ${f}</span>`).join('')}</div></div>`:''}
+    ${CONST_STATE.datos.capacitacion?.origen_id?`<div class="seccion">${sec('Capacitación')}<p>${escHtml(_textoPlanillaCap(CONST_STATE.datos.capacitacion))}</p></div>`:''}
+    ${CONST_STATE.personal.length?`<div class="seccion">${sec('Personal presente')}<table><tr><th>Nombre y apellido</th><th>Función / cargo</th><th>Habilitación</th><th>Estado</th></tr>${CONST_STATE.personal.map(p=>`<tr><td>${p.nombre_apellido||'—'}</td><td>${p.funcion_cargo||'—'}</td><td>${p.habilitacion||'—'}</td><td>${p.estado_habilitacion||'—'}</td></tr>`).join('')}</table></div>`:''}
+    ${actividades.length?`<div class="seccion">${sec('Actividades realizadas')}<div>${actividades.map(a=>`<span class="tag">✓ ${a}</span>`).join('')}</div></div>`:''}
+    ${(CONST_STATE.acciones.verificaciones||CONST_STATE.acciones.indicaciones||CONST_STATE.acciones.charla||CONST_STATE.acciones.documentacion)?`<div class="seccion">${sec('Acciones del asesor')}<table>${CONST_STATE.acciones.verificaciones?`<tr><th>Verificaciones</th><td>${CONST_STATE.acciones.verificaciones}</td></tr>`:''} ${CONST_STATE.acciones.indicaciones?`<tr><th>Indicaciones</th><td>${CONST_STATE.acciones.indicaciones}</td></tr>`:''} ${CONST_STATE.acciones.charla?`<tr><th>Charla / capacitación</th><td>${CONST_STATE.acciones.charla}</td></tr>`:''} ${CONST_STATE.acciones.documentacion?`<tr><th>Documentación revisada</th><td>${CONST_STATE.acciones.documentacion}</td></tr>`:''}</table></div>`:''}
+    ${normativas.length?`<div class="seccion">${sec('Marco normativo')}<div>${normativas.map(n=>`<span class="tag">⚖ ${n}</span>`).join('')}</div></div>`:''}
+    ${d.observaciones_generales?`<div class="seccion">${sec('Observaciones generales')}<p style="border:1px solid #ddd;border-radius:6px;padding:7px 10px;background:#fafafa;margin:0">${d.observaciones_generales}</p></div>`:''}
+    ${CONST_STATE.desvios.length?`${sec('Desvíos detectados')}${CONST_STATE.desvios.map((dev,i)=>`<div class="seccion" style="border:1px solid ${pdfRiesgoDesvio(dev).borde};border-radius:6px;padding:10px 12px;margin-bottom:8px;page-break-inside:avoid"><div style="font-weight:700;font-size:12.5px">Desvío N° ${i+1}: ${dev.titulo}</div>${pdfRiesgoDesvio(dev).html}<div style="font-size:11px;color:#666;margin:3px 0">Estado: ${dev.estado}${dev.normativa_incumplida?' · Normativa: '+dev.normativa_incumplida:''}</div>${dev.descripcion?`<p style="margin:5px 0;font-size:12px">${dev.descripcion}</p>`:''} ${dev.accion_correctiva?`<p style="margin:3px 0;font-size:12px"><strong>Acción correctiva:</strong> ${dev.accion_correctiva}</p>`:''} ${dev.plazo?`<p style="margin:3px 0;font-size:12px"><strong>Plazo:</strong> ${dev.plazo}</p>`:''}${(dev.foto_1||dev.foto_2)?`<div style="display:flex;gap:8px;margin-top:6px">${[dev.foto_1,dev.foto_2].filter(Boolean).map(f=>`<img src="${f}" style="width:48%;max-height:220px;object-fit:contain;border:1px solid #ddd;border-radius:4px">`).join('')}</div>`:''}</div>`).join('')}`:''}
+    <div class="seccion">${sec('Firmas')}
     <div class="firma-row">${firmaBloque(fC,'Responsable del cliente')}${firmaBloque(fT,'Asesor EXIT S.A.')}${firmaBloque(fE,'Responsable del servicio EXIT S.A.')}</div></div>
-    <div style="text-align:center;font-size:10px;color:#aaa;margin-top:12px;border-top:1px solid #eee;padding-top:6px">Documento generado por AsistenciaAR — EXIT S.A. — ${fecha}</div>
+    <div style="text-align:center;font-size:10px;color:#aaa;margin-top:12px;border-top:1px solid #eee;padding-top:6px">Documento generado por AsistenciaAR — EXIT S.A. — ${fechaGenerado}</div>
   </body></html>`;
 }
 

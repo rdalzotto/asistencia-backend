@@ -14,9 +14,10 @@ const dbFalsa = { query: async (sql, p = []) => {
   const una = () => constancias.filter((c) => c.id === Number(p[0]) && c.empleador_id === p[1]);
   if (sql.startsWith('SELECT id, numero_informe, estado, eliminada_en')) return { rows: una() };
   if (sql.startsWith('SELECT 1 FROM public.constancias')) return { rows: una().filter((c) => c.eliminada_en) };
+  if (sql.includes('FOR UPDATE')) return { rows: una() };
   if (sql.includes('SET eliminada_en = NOW()')) { const c = una()[0]; c.eliminada_en = new Date(); c.eliminada_por = p[2]; c.eliminada_motivo = p[3]; return { rows: [] }; }
   return { rows: [] };
-} };
+}, connect: async () => ({ query: (sql, p) => dbFalsa.query(sql, p), release() {} }) };
 const ruta = require.resolve('../db');
 require.cache[ruta] = { id: ruta, filename: ruta, loaded: true, exports: dbFalsa };
 const router = require('./constancias');
@@ -68,4 +69,13 @@ test('la lista y la búsqueda por visita no traen eliminadas', async () => {
   assert.ok(consultas.some((s) => s.includes('c.eliminada_en IS NULL')));
   await pedir('POST', '/', 1, { visita_id: 5 });
   assert.ok(consultas.some((s) => s.includes('visita_id = $1') && s.includes('eliminada_en IS NULL')));
+});
+
+test('guardar: con transacción y sobre la constancia bloqueada; otra empresa no', async () => {
+  consultas.length = 0;
+  assert.equal((await pedir('POST', '/1/guardar-completo', 2, { selecciones: { tipo_visita: [{ item_id: 4 }] } })).code, 200);
+  const i = (t) => consultas.findIndex((s) => s.includes(t));
+  assert.ok(i('BEGIN') >= 0 && i('FOR UPDATE') > i('BEGIN') && i('DELETE FROM public.constancia_selecciones') > i('FOR UPDATE') && i('COMMIT') > i('INSERT INTO public.constancia_selecciones'));
+  assert.equal((await pedir('POST', '/3/guardar-completo', 2, { selecciones: { tipo_visita: [{ item_id: 4 }] } })).code, 404);
+  assert.equal((await pedir('POST', '/2/guardar-completo', 2, {})).code, 403);
 });
