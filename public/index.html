@@ -7439,6 +7439,7 @@ function cargarDatosConstanciaExistente(c) {
   if (c.gps_lat) { CONST_STATE.datos.gps_lat = c.gps_lat; CONST_STATE.datos.gps_lng = c.gps_lng; }
   if (c.observaciones_generales) CONST_STATE.datos.observaciones_generales = c.observaciones_generales;
   if (c.capacitacion) CONST_STATE.datos.capacitacion = c.capacitacion;
+  if (Array.isArray(c.anexos)) CONST_STATE.datos.anexos = c.anexos;
   if (c.estado) CONST_STATE.estadoConstancia = c.estado;
   // Guardar destino_id y logo del cliente (vienen del JOIN con destinos_externos)
   if (c.destino_id) CONST_STATE.destinoId = c.destino_id;
@@ -7973,7 +7974,8 @@ function renderPasoPlanillas() {
   <div style="font-size:13px;color:var(--text2);margin-bottom:14px">Elegí el tema de esta visita (viviendas, tractores, extintores, agua…) y, si en el lugar surge otro chequeo, lo sumás. Funciona sin señal: se envía solo cuando vuelve.</div>
   <div id="ci-planillas-resumen" style="margin-bottom:14px;color:var(--text2);font-size:13px">Buscando relevamiento…</div>
   <button class="btn btn-primary" onclick="abrirPlanillasDesdeConstancia()">📋 Abrir planillas</button>
-  <div id="ci-planillas-desvios" style="margin-top:12px"></div>`;
+  <div id="ci-planillas-desvios" style="margin-top:12px"></div>
+  ${_htmlAnexos()}`;
 }
 
 async function pintarResumenPlanillas() {
@@ -8214,6 +8216,150 @@ function _htmlPlanillaCap() {
   }
   setTimeout(_pintarBorradorCap, 0);
   return h + '</div>';
+}
+
+// ── Planillas en papel anexadas a la constancia (22/12/2026) ────────────────
+// Cualquier planilla firmada que no sea de capacitación (entrega de EPP,
+// permiso de trabajo, registro de inspección…): se le saca una foto a cada
+// hoja y va como anexo al final del PDF de la constancia. Las hojas se juntan
+// en un borrador y se guardan con «Anexar»; sin señal esperan en la tablet.
+const TITULOS_ANEXO = ['Entrega de EPP', 'Permiso de trabajo', 'Registro de inspección', 'Registro de capacitación de la empresa', 'Lista de verificación'];
+let _anexoAbierto = null; // id del anexo que se está armando
+function _anexos() { return (CONST_STATE.datos.anexos = CONST_STATE.datos.anexos || []); }
+function _nuevoIdAnexo() { return 'an-' + (window.crypto?.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2)); }
+async function _fotosBorradorAnexo(id) {
+  try { return (await ARStorage.get('anexo_borrador_' + id))?.fotos || []; } catch (e) { return []; }
+}
+async function _pendientesAnexo(id) {
+  const out = [];
+  for (const k of await ARStorage.keys('anexo_pendiente_')) { const p = await ARStorage.get(k); if (p?.anexo_id === id) out.push({ k, p }); }
+  return out;
+}
+function nuevoAnexoConstancia() {
+  const sel = document.getElementById('anexo-titulo-sel'), otro = document.getElementById('anexo-titulo-otro');
+  const titulo = ((sel?.value === 'otro' ? otro?.value : sel?.value) || '').trim();
+  if (!titulo) return toast('Elegí o escribí qué planilla es', 'error');
+  const a = { id: _nuevoIdAnexo(), titulo: titulo.slice(0, 120), hojas: 0 };
+  _anexos().push(a); _anexoAbierto = a.id;
+  guardarConstanciaTrasAccion(); renderConstanciaPaso();
+}
+async function tomarFotosAnexo(input, id) {
+  const files = [...(input.files || [])]; input.value = '';
+  if (!files.length) return;
+  const fotos = await _fotosBorradorAnexo(id);
+  if (fotos.length + files.length > 10) return toast('Hasta 10 hojas por vez: anexá estas y después agregá las que faltan.', 'info', 6000);
+  try { for (const f of files) fotos.push(await _comprimirFotoPlanilla(f)); } catch (e) { return toast(e.message, 'error'); }
+  await ARStorage.set('anexo_borrador_' + id, { fotos });
+  _anexoAbierto = id;
+  renderConstanciaPaso();
+  toast('Hoja ' + fotos.length + ' guardada. Sacá la siguiente o tocá «Anexar».', 'success', 3500);
+}
+async function quitarHojaAnexo(id, i) {
+  const fotos = await _fotosBorradorAnexo(id);
+  if (!fotos[i] || !confirm('¿Quitar la hoja ' + (i + 1) + '?')) return;
+  fotos.splice(i, 1);
+  if (fotos.length) await ARStorage.set('anexo_borrador_' + id, { fotos }); else await ARStorage.del('anexo_borrador_' + id);
+  renderConstanciaPaso();
+}
+async function anexarBorrador(id) {
+  const fotos = await _fotosBorradorAnexo(id);
+  if (!fotos.length) return;
+  const envio = _nuevoIdAnexo();
+  await ARStorage.set('anexo_pendiente_' + envio, { anexo_id: id, envio_id: envio, fotos, guardada: new Date().toISOString() });
+  await ARStorage.del('anexo_borrador_' + id);
+  const a = _anexos().find(x => x.id === id);
+  if (a) a.pendientes = (a.pendientes || 0) + fotos.length;
+  _anexoAbierto = null;
+  guardarConstanciaTrasAccion(); renderConstanciaPaso();
+  await enviarAnexoPendiente('anexo_pendiente_' + envio, true);
+}
+async function enviarAnexoPendiente(k, avisar) {
+  const p = await ARStorage.get(k);
+  if (!p || p.error) return;
+  if (!navigator.onLine) { if (avisar) toast('Sin señal: las hojas quedan en la tablet y se guardan solas al volver la señal', 'info', 5000); return; }
+  try {
+    const r = await api('/anexos/' + encodeURIComponent(p.anexo_id) + '/hojas', { method: 'POST', body: JSON.stringify({ envio_id: p.envio_id, fotos: p.fotos }) });
+    await ARStorage.del(k);
+    const a = (CONST_STATE.datos?.anexos || []).find(x => x.id === p.anexo_id);
+    if (a) {
+      a.hojas = r.hojas; a.pendientes = Math.max(0, (a.pendientes || 0) - p.fotos.length);
+      if (!a.pendientes) delete a.pendientes;
+      guardarConstanciaTrasAccion();
+      if (CONST_PASOS[CONST_STATE.pasoActual]?.id === 'planillas') renderConstanciaPaso();
+    }
+    if (avisar) toast('Anexo guardado ✓ (' + r.hojas + ' hoja' + (r.hojas === 1 ? '' : 's') + ')', 'success');
+  } catch (e) {
+    if (esErrorDeConexion(e)) { if (avisar) toast('Sin señal: las hojas quedan en la tablet y se guardan solas al volver la señal', 'info', 5000); return; }
+    p.error = e.message || 'Error'; await ARStorage.set(k, p);
+    avisoFijo('⚠ El anexo no se pudo guardar', (e.message || '') + '. Las hojas quedaron en la tablet; volvé a intentar desde el paso Planillas.');
+  }
+}
+async function reintentarAnexo(id) {
+  for (const { k, p } of await _pendientesAnexo(id)) { if (p.error) { delete p.error; await ARStorage.set(k, p); } await enviarAnexoPendiente(k, true); }
+}
+async function procesarAnexosPendientes() {
+  let keys = [];
+  try { keys = await ARStorage.keys('anexo_pendiente_'); } catch (e) { return; }
+  for (const k of keys) await enviarAnexoPendiente(k, false);
+}
+function quitarAnexo(id) {
+  const a = _anexos().find(x => x.id === id);
+  if (!a || !confirm('¿Quitar el anexo «' + a.titulo + '» de esta constancia?')) return;
+  CONST_STATE.datos.anexos = _anexos().filter(x => x.id !== id);
+  ARStorage.del('anexo_borrador_' + id).catch(() => {});
+  _pendientesAnexo(id).then(l => l.forEach(({ k }) => ARStorage.del(k))).catch(() => {});
+  guardarConstanciaTrasAccion(); renderConstanciaPaso();
+}
+async function _pintarAnexos() {
+  for (const a of _anexos()) {
+    const caja = document.getElementById('anexo-borrador-' + a.id);
+    if (!caja) continue;
+    const fotos = await _fotosBorradorAnexo(a.id);
+    caja.innerHTML = !fotos.length ? '' : `<div style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 8px">`
+      + fotos.map((f, i) => `<div style="position:relative"><img src="${f}" alt="Hoja ${i + 1}" style="width:64px;height:84px;object-fit:cover;border-radius:6px;border:1px solid var(--border)">`
+        + `<span style="position:absolute;left:3px;bottom:3px;background:rgba(0,0,0,.6);color:#fff;font-size:10px;padding:0 4px;border-radius:4px">${i + 1}</span>`
+        + `<button onclick="quitarHojaAnexo('${a.id}',${i})" title="Quitar" style="position:absolute;top:-6px;right:-6px;width:22px;height:22px;border-radius:50%;border:none;background:var(--red,#c0392b);color:#fff;font-size:12px;line-height:22px;padding:0">✕</button></div>`).join('')
+      + `</div><button onclick="anexarBorrador('${a.id}')" class="btn btn-primary btn-sm">📎 Anexar ${fotos.length} hoja${fotos.length === 1 ? '' : 's'}</button>`;
+    if (fotos.length && a.id !== _anexoAbierto) _anexoAbierto = a.id;
+  }
+}
+function _htmlAnexos() {
+  setTimeout(_pintarAnexos, 0);
+  const lista = _anexos();
+  let h = `<div style="background:var(--bg3);border-radius:8px;padding:10px;margin-top:18px"><div style="font-size:13px;font-weight:700">📎 Planillas en papel firmadas</div>
+    <div style="font-size:12px;color:var(--text2);margin:4px 0 8px">Si se usó otra planilla en papel (entrega de EPP, permiso de trabajo…), sacale una foto a cada hoja: va anexada al final del PDF de la constancia. La de capacitación se carga en el paso Personal.</div>`;
+  for (const a of lista) {
+    const estado = (a.hojas ? a.hojas + ' hoja' + (a.hojas === 1 ? '' : 's') + ' anexada' + (a.hojas === 1 ? '' : 's') : 'sin hojas todavía')
+      + (a.pendientes ? ' · ' + a.pendientes + ' esperando señal' : '');
+    h += `<div style="border:1px solid var(--border);border-radius:8px;padding:8px;margin-bottom:8px">
+      <div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><div><div style="font-size:13px;font-weight:600">${escHtml(a.titulo)}</div><div style="font-size:12px;color:var(--text2)">${estado}</div></div>
+      <button onclick="quitarAnexo('${a.id}')" class="btn btn-secondary btn-sm" title="Quitar anexo">🗑</button></div>
+      <div id="anexo-borrador-${a.id}"></div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">
+        <label class="btn btn-primary btn-sm" style="cursor:pointer;display:inline-block">📷 Foto de una hoja<input type="file" accept="image/*" capture="environment" hidden onchange="tomarFotosAnexo(this,'${a.id}')"></label>
+        <label class="btn btn-secondary btn-sm" style="cursor:pointer;display:inline-block">🖼 Galería<input type="file" accept="image/*" multiple hidden onchange="tomarFotosAnexo(this,'${a.id}')"></label>
+        ${a.pendientes ? `<button onclick="reintentarAnexo('${a.id}')" class="btn btn-secondary btn-sm">↻ Enviar ahora</button>` : ''}
+      </div></div>`;
+  }
+  h += `<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+    <select id="anexo-titulo-sel" class="form-control" style="flex:1;min-width:180px" onchange="document.getElementById('anexo-titulo-otro').style.display=this.value==='otro'?'block':'none'">
+      <option value="">¿Qué planilla es?</option>${TITULOS_ANEXO.map(t => `<option>${t}</option>`).join('')}<option value="otro">Otra…</option></select>
+    <input id="anexo-titulo-otro" class="form-control" placeholder="Nombre de la planilla" maxlength="120" style="display:none;flex:1;min-width:180px">
+    <button onclick="nuevoAnexoConstancia()" class="btn btn-secondary btn-sm">➕ Agregar planilla</button></div></div>`;
+  return h;
+}
+// Hojas de cada anexo para el PDF: las guardadas en el servidor y las que esperan en la tablet.
+async function _anexosParaPdf() {
+  const out = [];
+  for (const a of (CONST_STATE.datos?.anexos || [])) {
+    let hojas = [];
+    if (navigator.onLine) { try { hojas = (await api('/anexos/' + encodeURIComponent(a.id) + '/hojas')).hojas || []; } catch (e) { /* sin copia del servidor */ } }
+    try { for (const { p } of await _pendientesAnexo(a.id)) hojas.push(...p.fotos.filter(f => !hojas.includes(f))); } catch (e) { /* sin copia local */ }
+    // Las fotos sacadas sin tocar «Anexar» también van: no se pierde una hoja por olvido.
+    hojas.push(...(await _fotosBorradorAnexo(a.id)).filter(f => !hojas.includes(f)));
+    if (hojas.length) out.push({ titulo: a.titulo, hojas });
+  }
+  return out;
 }
 
 function renderPasoPersonal() {
@@ -8981,8 +9127,11 @@ function _medidasImagen(src) {
 async function agregarAnexoPlanillaCap(pdf, margin, hojas) {
   if (!hojas?.length) return 0;
   const cap = CONST_STATE.datos.capacitacion;
+  return agregarHojasAlPdf(pdf, margin, 'Anexo: planilla de asistencia firmada' + (cap.numero ? ' (CAP-' + String(cap.numero).padStart(4, '0') + ')' : ''), hojas);
+}
+async function agregarHojasAlPdf(pdf, margin, titulo, hojas) {
   const pdfW = pdf.internal.pageSize.getWidth(), pdfH = pdf.internal.pageSize.getHeight();
-  const titulo = 'Anexo: planilla de asistencia firmada' + (cap.numero ? ' (CAP-' + String(cap.numero).padStart(4, '0') + ')' : '');
+  titulo = pdf.splitTextToSize(titulo, pdfW - margin * 2 - 90)[0];
   let n = 0;
   for (let i = 0; i < hojas.length; i++) {
     const m = await _medidasImagen(hojas[i]);
@@ -9010,6 +9159,8 @@ async function generarPDFConstancia() {
   const numero = document.getElementById('const-header-numero')?.textContent || 'constancia';
   const hojasAnexo = await _hojasParaAnexoCap();
   CONST_STATE.hojasAnexo = hojasAnexo.length;
+  const otrosAnexos = await _anexosParaPdf();
+  CONST_STATE.anexosPdf = otrosAnexos.map(a => ({ titulo: a.titulo, hojas: a.hojas.length }));
   const html = generarHTMLConstancia();
 
   // Crear contenedor oculto
@@ -9064,6 +9215,7 @@ async function generarPDFConstancia() {
       if (srcYpx < canvas.height) { pdf.addPage(); }
     }
     await agregarAnexoPlanillaCap(pdf, margin, hojasAnexo);
+    for (const a of otrosAnexos) await agregarHojasAlPdf(pdf, margin, 'Anexo: ' + a.titulo, a.hojas);
     return {pdf, nombre: 'Constancia_' + numero.replace(/[^a-zA-Z0-9_-]/g,'_') + '.pdf', numero};
   } finally {
     document.body.removeChild(contenedor);
@@ -9586,6 +9738,7 @@ function generarHTMLConstancia() {
     ${actividades.length?`<div class="seccion">${sec('Actividades realizadas')}<div>${actividades.map(a=>`<span class="tag">✓ ${a}</span>`).join('')}</div></div>`:''}
     ${(CONST_STATE.acciones.verificaciones||CONST_STATE.acciones.indicaciones||CONST_STATE.acciones.charla||CONST_STATE.acciones.documentacion)?`<div class="seccion">${sec('Acciones del asesor')}<table>${CONST_STATE.acciones.verificaciones?`<tr><th>Verificaciones</th><td>${CONST_STATE.acciones.verificaciones}</td></tr>`:''} ${CONST_STATE.acciones.indicaciones?`<tr><th>Indicaciones</th><td>${CONST_STATE.acciones.indicaciones}</td></tr>`:''} ${CONST_STATE.acciones.charla?`<tr><th>Charla / capacitación</th><td>${CONST_STATE.acciones.charla}</td></tr>`:''} ${CONST_STATE.acciones.documentacion?`<tr><th>Documentación revisada</th><td>${CONST_STATE.acciones.documentacion}</td></tr>`:''}</table></div>`:''}
     ${normativas.length?`<div class="seccion">${sec('Marco normativo')}<div>${normativas.map(n=>`<span class="tag">⚖ ${n}</span>`).join('')}</div></div>`:''}
+    ${CONST_STATE.anexosPdf?.length?`<div class="seccion">${sec('Planillas anexadas')}<ul style="margin:0;padding-left:18px">${CONST_STATE.anexosPdf.map(a=>`<li>${escHtml(a.titulo)} (${a.hojas} hoja${a.hojas===1?'':'s'})</li>`).join('')}</ul><p style="margin:4px 0 0;font-size:11px;color:#555">Van anexadas al final de esta constancia.</p></div>`:''}
     ${d.observaciones_generales?`<div class="seccion">${sec('Observaciones generales')}<p style="border:1px solid #ddd;border-radius:6px;padding:7px 10px;background:#fafafa;margin:0">${d.observaciones_generales}</p></div>`:''}
     ${CONST_STATE.desvios.length?`${sec('Desvíos detectados')}${CONST_STATE.desvios.map((dev,i)=>`<div class="seccion" style="border:1px solid ${pdfRiesgoDesvio(dev).borde};border-radius:6px;padding:10px 12px;margin-bottom:8px;page-break-inside:avoid"><div style="font-weight:700;font-size:12.5px">Desvío N° ${i+1}: ${dev.titulo}</div>${pdfRiesgoDesvio(dev).html}<div style="font-size:11px;color:#666;margin:3px 0">Estado: ${dev.estado}${dev.normativa_incumplida?' · Normativa: '+dev.normativa_incumplida:''}</div>${dev.descripcion?`<p style="margin:5px 0;font-size:12px">${dev.descripcion}</p>`:''} ${dev.accion_correctiva?`<p style="margin:3px 0;font-size:12px"><strong>Acción correctiva:</strong> ${dev.accion_correctiva}</p>`:''} ${dev.plazo?`<p style="margin:3px 0;font-size:12px"><strong>Plazo:</strong> ${dev.plazo}</p>`:''}${(dev.foto_1||dev.foto_2)?`<div style="display:flex;gap:8px;margin-top:6px">${[dev.foto_1,dev.foto_2].filter(Boolean).map(f=>`<img src="${f}" style="width:48%;max-height:220px;object-fit:contain;border:1px solid #ddd;border-radius:4px">`).join('')}</div>`:''}</div>`).join('')}`:''}
     <div class="seccion">${sec('Firmas')}
@@ -9683,6 +9836,7 @@ async function sincronizarTodoPendiente() {
   if (window.Planillas) await Planillas.sincronizarPendientes();
   if (window.Viajes) await Viajes.sincronizarPendientes();
   await procesarPlanillasCapPendientes();
+  await procesarAnexosPendientes();
   // Avisa al servidor que esta tablet sincronizó, para que el admin vea
   // "última sincronización" del técnico en el panel de equipo.
   try { await api('/config/sync-ping', {method:'POST'}); } catch {}

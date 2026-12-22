@@ -23,6 +23,8 @@ app.use(/^\/api\/constancias\/\d+\/pdf$/, express.json({ limit: '40mb' }));
 app.use('/api/extintores/auditorias', express.json({ limit: '80mb' }));
 // Fotos de la planilla de asistencia de una capacitación (15/12/2026).
 app.use('/api/crm/capacitaciones/planilla', express.json({ limit: '30mb' }));
+// Fotos de planillas en papel anexadas a la constancia (22/12/2026).
+app.use('/api/anexos', express.json({ limit: '30mb' }));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
 
@@ -45,6 +47,7 @@ app.use('/api/notificaciones', require('./routes/notificaciones'));
 app.use('/api/recursos',       require('./routes/recursos'));
 app.use('/api/visitas',        require('./routes/visitas'));
 app.use('/api/constancias',    require('./routes/constancias'));
+app.use('/api/anexos',         require('./routes/anexos'));
 app.use('/api/extintores',     require('./routes/extintores'));
 app.use('/api/email',          require('./routes/email'));
 app.use('/api/crm',            require('./routes/crm'));

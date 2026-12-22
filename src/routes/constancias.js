@@ -21,6 +21,8 @@ for (const sql of [
   'ALTER TABLE public.constancia_desvios ADD COLUMN IF NOT EXISTS peligro_ref TEXT',
   // Capacitación del Sistema de Gestión creada con la foto de la planilla de asistencia.
   'ALTER TABLE public.constancias ADD COLUMN IF NOT EXISTS capacitacion JSONB',
+  // Planillas en papel anexadas (22/12/2026): [{ id, titulo, hojas }]; las fotos en anexo_hojas.
+  'ALTER TABLE public.constancias ADD COLUMN IF NOT EXISTS anexos JSONB',
   // Eliminar una constancia (15/12/2026): se archiva, no se borra la fila. Así el
   // número VIS no se repite, queda quién la eliminó y se puede recuperar.
   'ALTER TABLE public.constancias ADD COLUMN IF NOT EXISTS eliminada_en TIMESTAMPTZ',
@@ -589,6 +591,11 @@ router.post('/:id/guardar-completo', auth, async (req, res) => {
       if (datos.capacitacion && typeof datos.capacitacion === 'object') {
         const cap = JSON.stringify(datos.capacitacion);
         if (cap.length <= 5000) await cx.query(`UPDATE public.constancias SET capacitacion=$1 WHERE id=$2 AND empleador_id=$3`, [cap, req.params.id, req.user.empleadorId]);
+      }
+      if (Array.isArray(datos.anexos)) {
+        const anexos = datos.anexos.filter((a) => a && typeof a.id === 'string').slice(0, 20)
+          .map((a) => ({ id: a.id.slice(0, 100), titulo: String(a.titulo || 'Planilla').slice(0, 120), hojas: Number(a.hojas) || 0 }));
+        await cx.query(`UPDATE public.constancias SET anexos=$1 WHERE id=$2 AND empleador_id=$3`, [JSON.stringify(anexos), req.params.id, req.user.empleadorId]);
       }
     }
     if (selecciones) {
