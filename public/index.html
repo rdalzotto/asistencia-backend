@@ -8959,12 +8959,57 @@ function cerrarPreviewYSalir() {
   if(STATE.rol==='admin') cargarVisitasAdmin(); else cargarMisVisitas();
 }
 
+// Anexo (22/12/2026): las hojas de la planilla de asistencia firmada van al
+// final del PDF de la constancia, una por página. Se toman las que ya se
+// enviaron (copia en el servidor) y las que todavía esperan en la tablet.
+async function _hojasParaAnexoCap() {
+  const cap = CONST_STATE.datos?.capacitacion;
+  if (!cap?.origen_id) return [];
+  let enviadas = [];
+  if (navigator.onLine) {
+    try { enviadas = (await api('/crm/capacitaciones/planilla/' + encodeURIComponent(cap.origen_id) + '/hojas')).hojas || []; } catch (e) { /* sin anexo del servidor */ }
+  }
+  const locales = [];
+  try {
+    for (const k of await _pendientesDeOrigen(cap.origen_id)) locales.push(...((await ARStorage.get(k))?.body?.fotos || []));
+  } catch (e) { /* sin copia local */ }
+  return enviadas.concat(locales.filter(f => !enviadas.includes(f)));
+}
+function _medidasImagen(src) {
+  return new Promise(ok => { const i = new Image(); i.onload = () => ok({ w: i.naturalWidth, h: i.naturalHeight }); i.onerror = () => ok(null); i.src = src; });
+}
+async function agregarAnexoPlanillaCap(pdf, margin, hojas) {
+  if (!hojas?.length) return 0;
+  const cap = CONST_STATE.datos.capacitacion;
+  const pdfW = pdf.internal.pageSize.getWidth(), pdfH = pdf.internal.pageSize.getHeight();
+  const titulo = 'Anexo: planilla de asistencia firmada' + (cap.numero ? ' (CAP-' + String(cap.numero).padStart(4, '0') + ')' : '');
+  let n = 0;
+  for (let i = 0; i < hojas.length; i++) {
+    const m = await _medidasImagen(hojas[i]);
+    if (!m) continue;
+    pdf.addPage();
+    pdf.setFont('helvetica', 'bold'); pdf.setFontSize(13); pdf.setTextColor(26, 106, 170);
+    pdf.text(titulo, margin, margin + 10);
+    pdf.setFont('helvetica', 'normal'); pdf.setFontSize(11); pdf.setTextColor(85, 85, 85);
+    pdf.text('Hoja ' + (i + 1) + ' de ' + hojas.length, pdfW - margin, margin + 10, { align: 'right' });
+    pdf.setDrawColor(26, 106, 170); pdf.setLineWidth(1.5); pdf.line(margin, margin + 18, pdfW - margin, margin + 18);
+    const top = margin + 28, anchoMax = pdfW - margin * 2, altoMax = pdfH - top - margin;
+    const k = Math.min(anchoMax / m.w, altoMax / m.h);
+    const w = m.w * k, h = m.h * k;
+    pdf.addImage(hojas[i], hojas[i].startsWith('data:image/png') ? 'PNG' : 'JPEG', margin + (anchoMax - w) / 2, top, w, h);
+    n++;
+  }
+  return n;
+}
+
 async function generarPDFConstancia() {
   // Recargar datos completos del servidor
   if (CONST_STATE.constanciaId && !String(CONST_STATE.constanciaId).startsWith('offline_')) {
     try { const c = await api('/constancias/' + CONST_STATE.constanciaId); cargarDatosConstanciaExistente(c); } catch {}
   }
   const numero = document.getElementById('const-header-numero')?.textContent || 'constancia';
+  const hojasAnexo = await _hojasParaAnexoCap();
+  CONST_STATE.hojasAnexo = hojasAnexo.length;
   const html = generarHTMLConstancia();
 
   // Crear contenedor oculto
@@ -9018,6 +9063,7 @@ async function generarPDFConstancia() {
       srcYpx += altoBloqPx;
       if (srcYpx < canvas.height) { pdf.addPage(); }
     }
+    await agregarAnexoPlanillaCap(pdf, margin, hojasAnexo);
     return {pdf, nombre: 'Constancia_' + numero.replace(/[^a-zA-Z0-9_-]/g,'_') + '.pdf', numero};
   } finally {
     document.body.removeChild(contenedor);
@@ -9535,7 +9581,7 @@ function generarHTMLConstancia() {
 
     ${tipos.length?`<div class="seccion">${sec('Tipo de visita')}<div>${tipos.map(t=>`<span class="tag">✓ ${t}</span>`).join('')}</div></div>`:''}
     ${frentes.length?`<div class="seccion">${sec('Frentes de trabajo')}<div>${frentes.map(f=>`<span class="tag">📍 ${f}</span>`).join('')}</div></div>`:''}
-    ${CONST_STATE.datos.capacitacion?.origen_id?`<div class="seccion">${sec('Capacitación')}<p>${escHtml(_textoPlanillaCap(CONST_STATE.datos.capacitacion))}</p></div>`:''}
+    ${CONST_STATE.datos.capacitacion?.origen_id?`<div class="seccion">${sec('Capacitación')}<p>${escHtml(_textoPlanillaCap(CONST_STATE.datos.capacitacion))}${CONST_STATE.hojasAnexo ? ' La planilla firmada (' + CONST_STATE.hojasAnexo + (CONST_STATE.hojasAnexo === 1 ? ' hoja' : ' hojas') + ') va anexada al final de esta constancia.' : ''}</p></div>`:''}
     ${CONST_STATE.personal.length?`<div class="seccion">${sec('Personal presente')}<table><tr><th>Nombre y apellido</th><th>Función / cargo</th><th>Habilitación</th><th>Estado</th></tr>${CONST_STATE.personal.map(p=>`<tr><td>${p.nombre_apellido||'—'}</td><td>${p.funcion_cargo||'—'}</td><td>${p.habilitacion||'—'}</td><td>${p.estado_habilitacion||'—'}</td></tr>`).join('')}</table></div>`:''}
     ${actividades.length?`<div class="seccion">${sec('Actividades realizadas')}<div>${actividades.map(a=>`<span class="tag">✓ ${a}</span>`).join('')}</div></div>`:''}
     ${(CONST_STATE.acciones.verificaciones||CONST_STATE.acciones.indicaciones||CONST_STATE.acciones.charla||CONST_STATE.acciones.documentacion)?`<div class="seccion">${sec('Acciones del asesor')}<table>${CONST_STATE.acciones.verificaciones?`<tr><th>Verificaciones</th><td>${CONST_STATE.acciones.verificaciones}</td></tr>`:''} ${CONST_STATE.acciones.indicaciones?`<tr><th>Indicaciones</th><td>${CONST_STATE.acciones.indicaciones}</td></tr>`:''} ${CONST_STATE.acciones.charla?`<tr><th>Charla / capacitación</th><td>${CONST_STATE.acciones.charla}</td></tr>`:''} ${CONST_STATE.acciones.documentacion?`<tr><th>Documentación revisada</th><td>${CONST_STATE.acciones.documentacion}</td></tr>`:''}</table></div>`:''}
