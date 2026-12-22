@@ -1134,7 +1134,13 @@ textarea.pl-in{min-height:64px;resize:vertical}
     const cat = await ARStorage.get('chk_catalogo');
     const nombres = Object.fromEntries((cat?.modulos || []).map(m => [m.codigo, m.nombre]));
     const r = resumir(doc.respuestas);
-    return { ...r, modulos: doc.instancias.map(i => (nombres[i.modulo_codigo] || i.modulo_codigo) + (i.etiqueta ? ' · ' + i.etiqueta : '')),
+    const nombreInst = i => (nombres[i.modulo_codigo] || i.modulo_codigo) + (i.etiqueta ? ' · ' + i.etiqueta : '');
+    // Para el gráfico del PDF (22/12/2026): incumplimientos por criticidad y el índice de cada planilla.
+    const ncPorCrit = { 1: 0, 2: 0, 3: 0 };
+    for (const x of doc.respuestas) if (x.resultado === 'NC') { const c = [1, 2, 3].includes(Number(x.criticidad)) ? Number(x.criticidad) : 2; ncPorCrit[c]++; }
+    const porModulo = doc.instancias.map(i => ({ nombre: nombreInst(i), ...resumir(doc.respuestas.filter(x => x.instancia_id === i.id)) }))
+      .filter(m => m.total);
+    return { ...r, modulos: doc.instancias.map(nombreInst), ncPorCrit, porModulo, calificacionTexto: CALIF[r.calificacion],
       pendiente: !!doc._dirty, error: doc._error || null, estado: doc.rel.estado };
   }
 

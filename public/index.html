@@ -9171,6 +9171,8 @@ async function generarPDFConstancia() {
   const hojasAnexo = await _hojasParaAnexoCap();
   CONST_STATE.hojasAnexo = hojasAnexo.length;
   const otrosAnexos = await _anexosParaPdf();
+  CONST_STATE.resumenChk = null;
+  if (window.Planillas) { try { CONST_STATE.resumenChk = await Planillas.resumenParaConstancia(_planillasOpts()); } catch (e) { /* sin planillas */ } }
   CONST_STATE.anexosPdf = otrosAnexos.map(a => ({ titulo: a.titulo, hojas: a.hojas.length }));
   const html = generarHTMLConstancia();
 
@@ -9658,6 +9660,42 @@ async function descargarConstanciaPDF() {
   }
 }
 
+// Gráfico de cumplimiento de las planillas de chequeo (22/12/2026): para que
+// quien recibe la constancia vea de un vistazo el estado de situación. Solo
+// con bloques de color (html2canvas no dibuja bien SVG ni gradientes cónicos).
+function _htmlCumplimientoChk(r) {
+  if (!r || r.indice === null || r.indice === undefined) return '';
+  const COL = { satisfactorio: '#1e9e4a', aceptable: '#d9a400', deficiente: '#d63a2f', sin_datos: '#888' };
+  const col = c => COL[c] || '#888';
+  const pct = n => Math.max(0, Math.min(100, Number(n) || 0));
+  const fmt = n => String(n).replace('.', ',');
+  const total = r.C + r.NC + r.NA + r.NV;
+  const barra = [['C', 'Cumple', '#1e9e4a'], ['NC', 'No cumple', '#d63a2f'], ['NA', 'No aplica', '#b8c2cc'], ['NV', 'No verificado', '#e5e7eb']]
+    .filter(([k]) => r[k]);
+  const crit = r.ncPorCrit || {};
+  let h = `<div style="display:flex;gap:12px;align-items:stretch;margin-bottom:8px">
+    <div style="flex:0 0 150px;border:2px solid ${col(r.calificacion)};border-radius:8px;padding:8px;text-align:center">
+      <div style="font-size:30px;font-weight:700;color:${col(r.calificacion)};line-height:1.1">${fmt(r.indice)}%</div>
+      <div style="font-size:11px;font-weight:700;color:${col(r.calificacion)};text-transform:uppercase;margin-top:2px">${escHtml(r.calificacionTexto || '')}</div>
+      <div style="font-size:9.5px;color:#666;margin-top:3px">Índice de cumplimiento</div>
+    </div>
+    <div style="flex:1">
+      <div style="position:relative;height:16px;border-radius:4px;overflow:hidden;display:flex;margin-top:4px">
+        <div style="width:75%;background:#f4c7c3"></div><div style="width:15%;background:#fbe8a6"></div><div style="width:10%;background:#c6ebd2"></div>
+        <div style="position:absolute;top:0;bottom:0;left:${pct(r.indice)}%;margin-left:-2px;width:4px;background:#1a1a1a"></div>
+      </div>
+      <div style="display:flex;font-size:9.5px;color:#555;margin-top:2px"><div style="width:75%">Deficiente (menos de 75 %)</div><div style="width:15%">Aceptable</div><div style="width:10%;text-align:right">Satisf.</div></div>
+      <div style="display:flex;height:14px;border-radius:4px;overflow:hidden;margin-top:9px">${barra.map(([k, , c]) => `<div style="width:${r[k] / total * 100}%;background:${c}"></div>`).join('')}</div>
+      <div style="font-size:10.5px;color:#333;margin-top:3px">${barra.map(([k, t, c]) => `<span style="display:inline-block;margin-right:10px"><span style="display:inline-block;width:9px;height:9px;background:${c};border:1px solid #aaa;margin-right:3px"></span>${t}: <b>${r[k]}</b></span>`).join('')}</div>
+      ${r.NC ? `<div style="font-size:10.5px;margin-top:4px">Incumplimientos: ${crit[1] ? `<b style="color:#d63a2f">${crit[1]} crítico${crit[1] === 1 ? '' : 's'}</b> · ` : ''}${crit[2] || 0} importante${crit[2] === 1 ? '' : 's'} · ${crit[3] || 0} menor${crit[3] === 1 ? '' : 'es'}</div>` : ''}
+    </div></div>`;
+  if ((r.porModulo || []).length > 1) {
+    h += `<table style="margin-bottom:4px"><tr><th style="width:45%">Planilla</th><th>Cumplimiento</th><th style="width:12%;text-align:center">No cumple</th></tr>`
+      + r.porModulo.map(m => `<tr><td>${escHtml(m.nombre)}</td><td>${m.indice === null ? '<span style="color:#888">Sin ítems evaluados</span>' : `<div style="display:flex;align-items:center;gap:6px"><div style="flex:1;height:10px;background:#eef1f4;border-radius:3px;overflow:hidden"><div style="width:${pct(m.indice)}%;height:100%;background:${col(m.calificacion)}"></div></div><b style="width:44px;text-align:right;color:${col(m.calificacion)}">${fmt(m.indice)}%</b></div>`}</td><td style="text-align:center">${m.NC || '—'}</td></tr>`).join('') + `</table>`;
+  }
+  return h + `<div style="font-size:9.5px;color:#666">Índice ponderado por criticidad de los ítems verificados (no cuentan «no aplica» ni «no verificado»). Con un incumplimiento crítico la calificación es «Deficiente» aunque el índice sea alto. El detalle está en los desvíos de esta constancia.</div>`;
+}
+
 function generarHTMLConstancia() {
   const d = CONST_STATE.datos;
   const numero = document.getElementById('const-header-numero')?.textContent || '';
@@ -9743,6 +9781,7 @@ function generarHTMLConstancia() {
     </div>
 
     ${tipos.length?`<div class="seccion">${sec('Tipo de visita')}<div>${tipos.map(t=>`<span class="tag">✓ ${t}</span>`).join('')}</div></div>`:''}
+    ${CONST_STATE.resumenChk?.indice!=null?`<div class="seccion">${sec('Cumplimiento de las condiciones de seguridad')}${_htmlCumplimientoChk(CONST_STATE.resumenChk)}</div>`:''}
     ${frentes.length?`<div class="seccion">${sec('Frentes de trabajo')}<div>${frentes.map(f=>`<span class="tag">📍 ${f}</span>`).join('')}</div></div>`:''}
     ${CONST_STATE.datos.capacitacion?.origen_id?`<div class="seccion">${sec('Capacitación')}<p>${escHtml(_textoPlanillaCap(CONST_STATE.datos.capacitacion))}${CONST_STATE.hojasAnexo ? ' La planilla firmada (' + CONST_STATE.hojasAnexo + (CONST_STATE.hojasAnexo === 1 ? ' hoja' : ' hojas') + ') va anexada al final de esta constancia.' : ''}</p></div>`:''}
     ${CONST_STATE.personal.length?`<div class="seccion">${sec('Personal presente')}<table><tr><th>Nombre y apellido</th><th>Función / cargo</th><th>Habilitación</th><th>Estado</th></tr>${CONST_STATE.personal.map(p=>`<tr><td>${p.nombre_apellido||'—'}</td><td>${p.funcion_cargo||'—'}</td><td>${p.habilitacion||'—'}</td><td>${p.estado_habilitacion||'—'}</td></tr>`).join('')}</table></div>`:''}
