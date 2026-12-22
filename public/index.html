@@ -9661,39 +9661,67 @@ async function descargarConstanciaPDF() {
 }
 
 // Gráfico de cumplimiento de las planillas de chequeo (22/12/2026): para que
-// quien recibe la constancia vea de un vistazo el estado de situación. Solo
-// con bloques de color (html2canvas no dibuja bien SVG ni gradientes cónicos).
+// quien recibe la constancia vea de un vistazo el estado de situación. Es un
+// indicador tipo instrumento analógico (pedido de Rogelio): semicírculo con
+// las zonas Deficiente / Aceptable / Satisfactorio y una aguja. Se dibuja en un
+// canvas y entra como imagen, porque html2canvas no dibuja bien SVG.
+function _relojCumplimientoPng(indice, calificacion, grande) {
+  const W = grande ? 520 : 300, H = Math.round(W * 0.7), k = W / 520;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  const cx = W / 2, cy = H - 66 * k, R = W * 0.39, ancho = 46 * k;
+  const ang = v => Math.PI + Math.PI * Math.max(0, Math.min(100, v)) / 100; // 0 % a la izquierda, 100 % a la derecha
+  const zonas = [[0, 75, '#e0483d'], [75, 90, '#f0b400'], [90, 100, '#22a052']];
+  for (const [a, b, col] of zonas) {
+    g.beginPath(); g.arc(cx, cy, R, ang(a), ang(b)); g.strokeStyle = col; g.lineWidth = ancho; g.stroke();
+  }
+  // Marcas cada 10 % y números en 0, 25, 50, 75, 90 y 100.
+  g.strokeStyle = '#ffffff';
+  for (let v = 0; v <= 100; v += 10) {
+    const a = ang(v), r1 = R - ancho / 2, r2 = R - ancho / 2 + (v % 50 === 0 ? 18 : 10) * k;
+    g.beginPath(); g.moveTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1); g.lineTo(cx + Math.cos(a) * r2, cy + Math.sin(a) * r2); g.lineWidth = 2.5 * k; g.stroke();
+  }
+  g.fillStyle = '#444'; g.font = `${Math.round(17 * k)}px Arial`; g.textAlign = 'center'; g.textBaseline = 'middle';
+  for (const v of [0, 25, 50, 75, 90, 100]) {
+    const a = ang(v), r = R + ancho / 2 + 16 * k;
+    g.fillText(String(v), cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+  }
+  // Aguja.
+  const a = ang(indice), largo = R + ancho / 2 - 6 * k;
+  g.save(); g.translate(cx, cy); g.rotate(a);
+  g.beginPath(); g.moveTo(-14 * k, -7 * k); g.lineTo(largo, 0); g.lineTo(-14 * k, 7 * k); g.closePath();
+  g.fillStyle = '#1a1a1a'; g.shadowColor = 'rgba(0,0,0,.35)'; g.shadowBlur = 4 * k; g.fill(); g.restore();
+  g.beginPath(); g.arc(cx, cy, 13 * k, 0, Math.PI * 2); g.fillStyle = '#1a1a1a'; g.fill();
+  g.beginPath(); g.arc(cx, cy, 5 * k, 0, Math.PI * 2); g.fillStyle = '#888'; g.fill();
+  // Valor debajo del eje.
+  const COL = { satisfactorio: '#1e9e4a', aceptable: '#c99700', deficiente: '#d63a2f' };
+  g.fillStyle = COL[calificacion] || '#555'; g.font = `bold ${Math.round(34 * k)}px Arial`; g.textBaseline = 'alphabetic';
+  g.fillText(String(indice).replace('.', ',') + ' %', cx, H - 6 * k);
+  return c.toDataURL('image/png');
+}
 function _htmlCumplimientoChk(r) {
   if (!r || r.indice === null || r.indice === undefined) return '';
-  const COL = { satisfactorio: '#1e9e4a', aceptable: '#d9a400', deficiente: '#d63a2f', sin_datos: '#888' };
+  const COL = { satisfactorio: '#1e9e4a', aceptable: '#c99700', deficiente: '#d63a2f', sin_datos: '#888' };
   const col = c => COL[c] || '#888';
-  const pct = n => Math.max(0, Math.min(100, Number(n) || 0));
-  const fmt = n => String(n).replace('.', ',');
-  const total = r.C + r.NC + r.NA + r.NV;
-  const barra = [['C', 'Cumple', '#1e9e4a'], ['NC', 'No cumple', '#d63a2f'], ['NA', 'No aplica', '#b8c2cc'], ['NV', 'No verificado', '#e5e7eb']]
-    .filter(([k]) => r[k]);
   const crit = r.ncPorCrit || {};
-  let h = `<div style="display:flex;gap:12px;align-items:stretch;margin-bottom:8px">
-    <div style="flex:0 0 150px;border:2px solid ${col(r.calificacion)};border-radius:8px;padding:8px;text-align:center">
-      <div style="font-size:30px;font-weight:700;color:${col(r.calificacion)};line-height:1.1">${fmt(r.indice)}%</div>
-      <div style="font-size:11px;font-weight:700;color:${col(r.calificacion)};text-transform:uppercase;margin-top:2px">${escHtml(r.calificacionTexto || '')}</div>
-      <div style="font-size:9.5px;color:#666;margin-top:3px">Índice de cumplimiento</div>
-    </div>
-    <div style="flex:1">
-      <div style="position:relative;height:16px;border-radius:4px;overflow:hidden;display:flex;margin-top:4px">
-        <div style="width:75%;background:#f4c7c3"></div><div style="width:15%;background:#fbe8a6"></div><div style="width:10%;background:#c6ebd2"></div>
-        <div style="position:absolute;top:0;bottom:0;left:${pct(r.indice)}%;margin-left:-2px;width:4px;background:#1a1a1a"></div>
-      </div>
-      <div style="display:flex;font-size:9.5px;color:#555;margin-top:2px"><div style="width:75%">Deficiente (menos de 75 %)</div><div style="width:15%">Aceptable</div><div style="width:10%;text-align:right">Satisf.</div></div>
-      <div style="display:flex;height:14px;border-radius:4px;overflow:hidden;margin-top:9px">${barra.map(([k, , c]) => `<div style="width:${r[k] / total * 100}%;background:${c}"></div>`).join('')}</div>
-      <div style="font-size:10.5px;color:#333;margin-top:3px">${barra.map(([k, t, c]) => `<span style="display:inline-block;margin-right:10px"><span style="display:inline-block;width:9px;height:9px;background:${c};border:1px solid #aaa;margin-right:3px"></span>${t}: <b>${r[k]}</b></span>`).join('')}</div>
-      ${r.NC ? `<div style="font-size:10.5px;margin-top:4px">Incumplimientos: ${crit[1] ? `<b style="color:#d63a2f">${crit[1]} crítico${crit[1] === 1 ? '' : 's'}</b> · ` : ''}${crit[2] || 0} importante${crit[2] === 1 ? '' : 's'} · ${crit[3] || 0} menor${crit[3] === 1 ? '' : 'es'}</div>` : ''}
-    </div></div>`;
+  const fila = (color, texto, n, extra) => `<tr><td style="border:none;padding:3px 6px;width:16px"><span style="display:inline-block;width:11px;height:11px;border-radius:50%;background:${color};border:1px solid #999"></span></td><td style="border:none;padding:3px 4px">${texto}</td><td style="border:none;padding:3px 6px;text-align:right;font-weight:700;width:36px">${n}</td></tr>${extra || ''}`;
+  const detalleNC = r.NC ? `<tr><td style="border:none"></td><td colspan="2" style="border:none;padding:0 6px 4px 4px;font-size:10.5px;color:#444">${crit[1] ? `<b style="color:#d63a2f">${crit[1]} crítico${crit[1] === 1 ? '' : 's'}</b> · ` : ''}${crit[2] || 0} importante${crit[2] === 1 ? '' : 's'} · ${crit[3] || 0} menor${crit[3] === 1 ? '' : 'es'}</td></tr>` : '';
+  let h = `<div style="display:flex;gap:14px;align-items:center;margin-bottom:6px">
+    <div style="flex:0 0 260px;text-align:center"><img src="${_relojCumplimientoPng(r.indice, r.calificacion, true)}" style="width:260px;height:auto;display:block">
+      <div style="font-size:13px;font-weight:700;color:${col(r.calificacion)};text-transform:uppercase;margin-top:2px">${escHtml(r.calificacionTexto || '')}</div>
+      <div style="font-size:9.5px;color:#666">Índice de cumplimiento</div></div>
+    <div style="flex:1"><table style="width:100%;border:1px solid #ddd;border-radius:6px;margin:0">
+      ${fila('#1e9e4a', 'Cumple', r.C)}${fila('#d63a2f', 'No cumple', r.NC, detalleNC)}${fila('#b8c2cc', 'No aplica', r.NA)}${fila('#eeeeee', 'No verificado', r.NV)}
+    </table>
+    <div style="font-size:9.5px;color:#666;margin-top:6px">Zonas: <span style="color:#d63a2f">Deficiente</span> menos de 75 % · <span style="color:#c99700">Aceptable</span> de 75 a 90 % · <span style="color:#1e9e4a">Satisfactorio</span> 90 % o más. Con un incumplimiento crítico la calificación es «Deficiente» aunque el índice sea alto.</div></div></div>`;
   if ((r.porModulo || []).length > 1) {
-    h += `<table style="margin-bottom:4px"><tr><th style="width:45%">Planilla</th><th>Cumplimiento</th><th style="width:12%;text-align:center">No cumple</th></tr>`
-      + r.porModulo.map(m => `<tr><td>${escHtml(m.nombre)}</td><td>${m.indice === null ? '<span style="color:#888">Sin ítems evaluados</span>' : `<div style="display:flex;align-items:center;gap:6px"><div style="flex:1;height:10px;background:#eef1f4;border-radius:3px;overflow:hidden"><div style="width:${pct(m.indice)}%;height:100%;background:${col(m.calificacion)}"></div></div><b style="width:44px;text-align:right;color:${col(m.calificacion)}">${fmt(m.indice)}%</b></div>`}</td><td style="text-align:center">${m.NC || '—'}</td></tr>`).join('') + `</table>`;
+    h += `<div style="font-size:11px;font-weight:700;color:#555;text-transform:uppercase;margin:6px 0 2px">Por planilla</div><div style="display:flex;flex-wrap:wrap;gap:8px">`
+      + r.porModulo.map(m => `<div style="flex:0 0 172px;border:1px solid #e2e6ea;border-radius:6px;padding:5px;text-align:center">${m.indice === null
+        ? '<div style="height:105px;display:flex;align-items:center;justify-content:center;color:#888;font-size:11px">Sin ítems evaluados</div>'
+        : `<img src="${_relojCumplimientoPng(m.indice, m.calificacion, false)}" style="width:160px;height:auto;display:block;margin:0 auto">`}
+        <div style="font-size:11px;font-weight:600;margin-top:2px">${escHtml(m.nombre)}</div><div style="font-size:10px;color:#555">${m.NC ? m.NC + ' no cumple' : 'Sin incumplimientos'}</div></div>`).join('') + `</div>`;
   }
-  return h + `<div style="font-size:9.5px;color:#666">Índice ponderado por criticidad de los ítems verificados (no cuentan «no aplica» ni «no verificado»). Con un incumplimiento crítico la calificación es «Deficiente» aunque el índice sea alto. El detalle está en los desvíos de esta constancia.</div>`;
+  return h + `<div style="font-size:9.5px;color:#666;margin-top:4px">Índice ponderado por criticidad de los ítems verificados (no cuentan «no aplica» ni «no verificado»). El detalle está en los desvíos de esta constancia.</div>`;
 }
 
 function generarHTMLConstancia() {
