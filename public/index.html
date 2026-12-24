@@ -7335,8 +7335,16 @@ async function abrirConstanciaDeVisita(visitaId, datos) {
       if (Number(st?.visitaId) === Number(visitaId) && !st._idServidor) opciones.push({ numero: 'Sin enviar', lugar: Lugares.resumen(st.datos?.lugares) || st.datos?.establecimiento_sector, estado: 'guardada en este equipo', datos: { ...datos, retomarOffline: key } });
     }
   } catch {}
+  let lista = null;
   try {
-    for (const c of await api('/constancias?visita_id=' + visitaId))
+    lista = await api('/constancias?visita_id=' + visitaId);
+    try { await ARStorage.set('cache_constancias_visita_' + visitaId, lista.map(({ id, numero_informe, estado, establecimiento_sector, cliente_nombre, lugares }) => ({ id, numero_informe, estado, establecimiento_sector, cliente_nombre, lugares }))); } catch {}
+  } catch {
+    // Sin señal: las que este equipo sabe que ya existen.
+    try { lista = await ARStorage.get('cache_constancias_visita_' + visitaId); } catch {}
+  }
+  try {
+    for (const c of lista || [])
       opciones.push({ numero: c.numero_informe, lugar: Lugares.resumen(c.lugares) || c.establecimiento_sector || c.cliente_nombre, estado: { borrador: 'Borrador', completada: 'Completada', enviada: 'Enviada' }[c.estado] || c.estado, datos: { ...datos, constanciaId: c.id, numeroInforme: c.numero_informe } });
   } catch {}
   if (!opciones.length) return abrirConstancia(visitaId, datos);
@@ -7446,9 +7454,27 @@ async function abrirConstancia(visitaId, visitaDatos) {
           mostrarVistaPreviewConstancia(true); // true = modo solo lectura
           return;
         }
+      } catch(e) {
+        // Sin señal no se puede traer lo cargado. Si en este equipo quedó una copia
+        // sin enviar, se sigue con esa; si no, se cierra: abrirla en blanco pisaría
+        // lo que ya está guardado en el servidor (24/12/2026).
+        const copia = await ARStorage.get('constancia_pendiente_sync_' + CONST_STATE.constanciaId).catch(() => null);
+        if (copia) { const { itemsMenu } = CONST_STATE; CONST_STATE = { ...CONST_STATE, ...copia, itemsMenu, pasoActual: 0 }; }
+        else {
+          cerrarConstancia();
+          toast(esErrorDeConexion(e) ? 'Para abrir una constancia ya guardada hace falta señal. Podés hacer una nueva desde la visita.' : (e.message || 'No se pudo abrir la constancia'), 'error', 6000);
+          return;
+        }
+      }
+    } else if (visitaId) {
+      try {
+        const k = 'cache_constancias_visita_' + visitaId, previas = (await ARStorage.get(k)) || [];
+        await ARStorage.set(k, [{ id: data.constancia.id, numero_informe: data.constancia.numero_informe, estado: 'borrador', establecimiento_sector: CONST_STATE.datos.establecimiento_sector }, ...previas]);
       } catch {}
     }
   } catch {
+    // Hecha sin señal: al enviarla se crea siempre aparte, para no pisar otra de la misma visita.
+    CONST_STATE.origenRef = CONST_STATE.origenRef || 'c-' + Date.now() + '-' + Math.random().toString(36).slice(2);
     CONST_STATE.constanciaId = 'offline_' + Date.now();
     CONST_STATE.pendienteSync = true;
     toast('Sin conexión — se guardará cuando haya señal', 'info', 4000);
@@ -9912,7 +9938,7 @@ async function sincronizarConstanciasPendientes() {
         // mitad, se reusa ese ID en vez de crear una constancia duplicada.
         let id = st._idServidor;
         if (!id) {
-          const data = await api('/constancias', {method:'POST', body:JSON.stringify({visita_id:st.visitaId, ...(st.nueva ? {nueva:true, origen_ref:st.origenRef} : {})})});
+          const data = await api('/constancias', {method:'POST', body:JSON.stringify({visita_id:st.visitaId, ...(st.origenRef ? {nueva:true, origen_ref:st.origenRef} : {})})});
           id = data.constancia.id;
           st._idServidor = id;
           await ARStorage.set(key, st);

@@ -83,7 +83,7 @@
           <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">${opcionesSector(l).map(s => {
             const on = (l.sectores || []).some(x => x.toLowerCase() === s.toLowerCase());
             return `<button type="button" data-s="${esc(s)}" onclick="Lugares.sector(${i},this.dataset.s)" style="border-radius:20px;padding:6px 12px;font-size:13px;cursor:pointer;border:1px solid ${on ? 'var(--accent)' : 'var(--border)'};background:${on ? 'rgba(0,212,255,.25)' : 'transparent'};color:${on ? 'var(--accent)' : 'var(--text2)'}">${on ? '✓ ' : ''}${esc(s)}</button>`; }).join('')}</div>
-          <div style="display:flex;gap:8px;margin-bottom:8px"><input type="text" id="ci-sector-nuevo-${i}" placeholder="Otro sector (varios: separalos con coma)" style="flex:1;min-width:0"><button type="button" class="btn btn-secondary btn-sm" onclick="Lugares.sectorNuevo(${i})">Agregar</button></div>
+          <div style="display:flex;gap:8px;margin-bottom:8px"><input type="text" id="ci-sector-nuevo-${i}" onchange="Lugares.sectorNuevo(${i},true)" placeholder="Otro sector (varios: separalos con coma)" style="flex:1;min-width:0"><button type="button" class="btn btn-secondary btn-sm" onclick="Lugares.sectorNuevo(${i})">Agregar</button></div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-secondary btn-sm" onclick="Lugares.gps(${i})">📍 ${l.lat != null ? 'Actualizar ubicación' : 'Tomar ubicación'}</button>
             <span id="ci-lugar-gps-${i}" style="font-size:12px;color:${l.lat != null ? 'var(--green)' : 'var(--text3)'}">${l.lat != null ? `✓ ${l.lat}, ${l.lng}${l.precision ? ` (±${l.precision} m)` : ''}` : via ? 'Falta la ubicación' : 'Opcional'}</span></div></div>`;
       }).join('')}
@@ -103,11 +103,13 @@
     if (k >= 0) l.sectores.splice(k, 1); else (l.sectores = l.sectores || []).push(s);
     repintar();
   }
-  async function sectorNuevo(i) {
+  // callado: al salir del campo sin tocar "Agregar" (por ejemplo, con "Siguiente") no se pierde.
+  async function sectorNuevo(i, callado) {
     const l = lista()[i], nuevos = limpiarSectores((document.getElementById('ci-sector-nuevo-' + i)?.value || '').split(','));
     if (!l || !nuevos.length) return;
     l.sectores = limpiarSectores([...(l.sectores || []), ...nuevos], 30);
     const e = empresa();
+    if (callado) return guardarConstanciaTrasAccion();
     repintar();
     if (!e) return;
     e.sectores = limpiarSectores([...(e.sectores || []), ...nuevos]);
@@ -130,7 +132,15 @@
   }
   // Al abrir el paso, toma sola la ubicación de los frentes que no la tienen.
   // Solo el último: los anteriores ya no son donde está el técnico.
+  let cargando = false;
   function gpsAutomatico() {
+    // Los sectores de la empresa vienen con la lista de destinos: si no está, se busca.
+    if (!(_destinosCache || []).length && !cargando) {
+      cargando = true;
+      cargarDestinosCache().then(() => {
+        if (empresa()?.sectores?.length && document.getElementById('ci-lugares') && !document.getElementById('ci-lugares').contains(document.activeElement)) { guardarDatosPasoActual(); renderConstanciaPaso(); }
+      }).catch(() => {}).finally(() => { cargando = false; });
+    }
     const ls = lista(), i = ls.length - 1, l = ls[i];
     if (l && l.tipo === 'via_publica' && l.lat == null && !pedidos.has(l)) gps(i);
   }

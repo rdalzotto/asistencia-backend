@@ -241,7 +241,7 @@ textarea.pl-in{min-height:64px;resize:vertical}
   const esDeOtra = (r, o) => {
     if (!r || esDeConstancia(r, o)) return false;
     if (o.nueva) return true;
-    return r.constancia_id ? /^\d+$/.test(String(o.constanciaId || '')) : !!r.constancia_ref && !!r.constancia_aparte;
+    return !!r.constancia_id || (!!r.constancia_ref && !!r.constancia_aparte);
   };
   async function buscarDeConstancia(o) {
     if (!o.constanciaId) return null;
