@@ -18,6 +18,7 @@
 const crypto = require('crypto');
 const db = require('../db');
 const crm = require('./crmService');
+const Lugares = require('../../public/js/lugares.js');
 
 let tablaLista = null;
 function asegurarTabla() {
@@ -66,7 +67,7 @@ async function guardar({ constanciaId, empleadorId, pdfBase64, medio, destinatar
 // Establecimiento del CRM de la constancia (o null) y el lugar escrito.
 async function lugarDe(constanciaId, empleadorId) {
   const { rows: [c] } = await db.query(
-    `SELECT c.numero_informe, c.establecimiento_sector,
+    `SELECT c.numero_informe, c.establecimiento_sector, to_jsonb(c)->'lugares' AS lugares,
             to_char(c.creado_en AT TIME ZONE 'America/Argentina/Buenos_Aires', 'YYYY-MM-DD') AS fecha,
             trim(coalesce(e.nombre, '') || ' ' || coalesce(e.apellido, '')) AS tecnico,
             (SELECT d.crm_establecimiento_id FROM public.visita_destinos vd
@@ -112,7 +113,7 @@ function enviarPendientes() {
           origenId: String(r.constancia_id),
           carpeta: 'Constancias de visita',
           establecimientoId: l.crmId,
-          lugarTexto: l.establecimiento_sector || null,
+          lugarTexto: [l.establecimiento_sector, Lugares.resumen(l.lugares)].filter(Boolean).join(' — ').slice(0, 300) || null,
           fechaDocumento: l.fecha,
           numero: l.numero_informe,
           emitidoPor: r.enviado_por || l.tecnico || null,

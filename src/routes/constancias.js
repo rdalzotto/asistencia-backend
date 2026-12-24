@@ -10,6 +10,7 @@ const { auth, soloAdmin } = require('../middleware/auth');
 // Valoración del riesgo de los desvíos igual a EXIT Riesgos (matriz 5x5,
 // 26/11/2026). El nivel lo recalcula el servidor con la misma regla.
 const Riesgo5x5 = require('../../public/js/riesgo5x5.js');
+const Lugares = require('../../public/js/lugares.js');
 for (const sql of [
   'ALTER TABLE public.constancia_desvios ADD COLUMN IF NOT EXISTS probabilidad INTEGER',
   'ALTER TABLE public.constancia_desvios ADD COLUMN IF NOT EXISTS severidad_valor INTEGER',
@@ -23,6 +24,11 @@ for (const sql of [
   'ALTER TABLE public.constancias ADD COLUMN IF NOT EXISTS capacitacion JSONB',
   // Planillas en papel anexadas (22/12/2026): [{ id, titulo, hojas }]; las fotos en anexo_hojas.
   'ALTER TABLE public.constancias ADD COLUMN IF NOT EXISTS anexos JSONB',
+  // Sectores y lugares visitados, y varias constancias por visita (24/12/2026).
+  // origen_ref: identificador de la tablet, para no duplicar si se corta la señal.
+  'ALTER TABLE public.constancias ADD COLUMN IF NOT EXISTS lugares JSONB',
+  'ALTER TABLE public.constancias ADD COLUMN IF NOT EXISTS origen_ref TEXT',
+  'ALTER TABLE public.destinos_externos ADD COLUMN IF NOT EXISTS sectores JSONB',
   // Eliminar una constancia (15/12/2026): se archiva, no se borra la fila. Así el
   // número VIS no se repite, queda quién la eliminó y se puede recuperar.
   'ALTER TABLE public.constancias ADD COLUMN IF NOT EXISTS eliminada_en TIMESTAMPTZ',
@@ -44,6 +50,25 @@ function verificacionJson(s) {
 
 db.query('ALTER TABLE public.destinos_externos ADD COLUMN IF NOT EXISTS logo_url TEXT')
   .catch((e) => console.error('[CONST] no se pudo asegurar destinos_externos.logo_url:', e.message));
+
+// Suma a la empresa los sectores que todavía no tiene, para ofrecerlos en las próximas visitas.
+async function aprenderSectores(cx, destino, nuevos) {
+  const antes = Lugares.limpiarSectores(destino.sectores);
+  const todos = Lugares.limpiarSectores([...antes, ...nuevos]);
+  if (todos.length > antes.length) await cx.query('UPDATE public.destinos_externos SET sectores = $1 WHERE id = $2', [JSON.stringify(todos), destino.id]);
+  return todos;
+}
+router.post('/sectores/:destinoId', auth, async (req, res) => {
+  if (!/^\d{1,9}$/.test(req.params.destinoId)) return res.status(400).json({ error: 'Empresa inválida' });
+  try {
+    const { rows: [d] } = await db.query('SELECT id, sectores FROM public.destinos_externos WHERE id = $1 AND empleador_id = $2', [req.params.destinoId, req.user.empleadorId]);
+    if (!d) return res.status(404).json({ error: 'Empresa no encontrada' });
+    res.json({ sectores: await aprenderSectores(db, d, Lugares.limpiarSectores(req.body?.sectores)) });
+  } catch (err) {
+    console.error('[CONST] sectores:', err.message);
+    res.status(500).json({ error: 'No se pudo guardar el sector' });
+  }
+});
 
 router.get('/items', auth, async (req, res) => {
   try {
@@ -340,11 +365,19 @@ router.get('/:id', auth, async (req, res) => {
 
 router.post('/', auth, async (req, res) => {
   const { visita_id } = req.body;
+  // nueva: otra constancia para la misma visita (otro lugar o cuadrilla).
+  const nueva = req.body.nueva === true;
+  const ref = nueva ? String(req.body.origen_ref || '').slice(0, 80) : null;
+  if (nueva && !ref) return res.status(400).json({ error: 'Falta el identificador de la constancia' });
   const empleadoId = req.user.empleadoId || null;
   try {
+    if (nueva) {
+      const { rows: [ya] } = await db.query('SELECT id, numero_informe FROM public.constancias WHERE origen_ref = $1 AND empleador_id = $2', [ref, req.user.empleadorId]);
+      if (ya) return res.json({ ok: true, constancia: ya, existente: true });
+    }
     if (visita_id) {
       const { rows: exist } = await db.query(`SELECT id FROM public.constancias WHERE visita_id = $1 AND empleador_id = $2 AND eliminada_en IS NULL ORDER BY creado_en DESC LIMIT 1`, [visita_id, req.user.empleadorId]);
-      if (exist.length) return res.json({ ok: true, constancia: exist[0], existente: true });
+      if (exist.length && !nueva) return res.json({ ok: true, constancia: exist[0], existente: true });
       // Verificar ventana de 24hs para técnicos (admin siempre puede)
       if (req.user.rol !== 'admin') {
         const { rows: [v] } = await db.query(`SELECT fecha FROM public.visitas WHERE id = $1 AND empleador_id = $2`, [visita_id, req.user.empleadorId]);
@@ -367,7 +400,7 @@ router.post('/', auth, async (req, res) => {
       [req.user.empleadorId, `VIS-${anio}-%`]);
     const nro = String(parseInt(ult.ultimo) + 1).padStart(4, '0');
     const numero_informe = `VIS-${anio}-${nro}`;
-    const { rows: [c] } = await db.query(`INSERT INTO public.constancias (visita_id, empleado_id, empleador_id, numero_informe, estado) VALUES ($1, $2, $3, $4, 'borrador') RETURNING *`, [visita_id || null, empleadoId, req.user.empleadorId, numero_informe]);
+    const { rows: [c] } = await db.query(`INSERT INTO public.constancias (visita_id, empleado_id, empleador_id, numero_informe, estado, origen_ref) VALUES ($1, $2, $3, $4, 'borrador', $5) RETURNING *`, [visita_id || null, empleadoId, req.user.empleadorId, numero_informe, ref]);
     res.json({ ok: true, constancia: c });
   } catch (err) {
     console.error('[CONST] create error:', err.message);
@@ -591,6 +624,16 @@ router.post('/:id/guardar-completo', auth, async (req, res) => {
       if (datos.capacitacion && typeof datos.capacitacion === 'object') {
         const cap = JSON.stringify(datos.capacitacion);
         if (cap.length <= 5000) await cx.query(`UPDATE public.constancias SET capacitacion=$1 WHERE id=$2 AND empleador_id=$3`, [cap, req.params.id, req.user.empleadorId]);
+      }
+      if (Array.isArray(datos.lugares)) {
+        const lugares = Lugares.limpiar(datos.lugares);
+        await cx.query(`UPDATE public.constancias SET lugares=$1 WHERE id=$2 AND empleador_id=$3`, [JSON.stringify(lugares), req.params.id, req.user.empleadorId]);
+        const sectores = lugares.flatMap((l) => l.sectores);
+        const nombre = String(datos.establecimiento_sector || '').split(' — ')[0].trim();
+        if (sectores.length && nombre) {
+          const { rows } = await cx.query('SELECT id, sectores FROM public.destinos_externos WHERE empleador_id = $1 AND activo = TRUE AND lower(trim(nombre)) = lower($2)', [req.user.empleadorId, nombre]);
+          if (rows.length === 1) await aprenderSectores(cx, rows[0], sectores);
+        }
       }
       if (Array.isArray(datos.anexos)) {
         const anexos = datos.anexos.filter((a) => a && typeof a.id === 'string').slice(0, 20)

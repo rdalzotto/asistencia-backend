@@ -210,10 +210,12 @@ textarea.pl-in{min-height:64px;resize:vertical}
     } catch (e) { console.warn('[planillas] precarga:', e.message); }
   }
 
-  async function buscarEnServidor(visitaId, destinoId) {
-    if (!online() || !visitaId) return null;
+  async function buscarEnServidor(o) {
+    const { visitaId, destinoId } = o, cid = /^\d+$/.test(String(o.constanciaId || '')) ? Number(o.constanciaId) : null;
+    if (!online() || (!visitaId && !cid)) return null;
     try {
-      const lista = await api('/planillas/relevamientos?visita_id=' + visitaId + (destinoId ? '&destino_id=' + destinoId : ''));
+      let lista = cid ? await api('/planillas/relevamientos?constancia_id=' + cid) : [];
+      if (!lista.length && visitaId) lista = (await api('/planillas/relevamientos?visita_id=' + visitaId + (destinoId ? '&destino_id=' + destinoId : ''))).filter(r => !esDeOtra(r, o));
       if (!lista.length) return null;
       const d = await api('/planillas/relevamientos/' + lista[0].id);
       return {
@@ -231,6 +233,36 @@ textarea.pl-in{min-height:64px;resize:vertical}
   // Relevamiento empezado en las últimas 24 hs en la tablet para el mismo
   // establecimiento (y la misma visita, si la hay). Sirve para no empezar de cero
   // si se salió de la constancia y se entró de nuevo (visita instantánea = constancia nueva).
+  // Una visita puede tener varias constancias (24/12/2026): cada una con sus planillas.
+  const esDeConstancia = (r, o) => {
+    const c = String(o.constanciaId || '');
+    return !!c && !!r && (String(r.constancia_id || '') === c || r.constancia_ref === c);
+  };
+  const esDeOtra = (r, o) => {
+    if (!r || esDeConstancia(r, o)) return false;
+    if (o.nueva) return true;
+    return r.constancia_id ? /^\d+$/.test(String(o.constanciaId || '')) : !!r.constancia_ref && !!r.constancia_aparte;
+  };
+  async function buscarDeConstancia(o) {
+    if (!o.constanciaId) return null;
+    for (const k of await ARStorage.keys('chk_rel_')) {
+      const d = await ARStorage.get(k);
+      if (esDeConstancia(d?.rel, o)) return d;
+    }
+    return null;
+  }
+  // La constancia hecha sin señal ya tiene su número: sus planillas pasan a ese.
+  async function vincularConstancia(refLocal, id) {
+    const cid = Number(id);
+    if (!refLocal || !Number.isInteger(cid)) return;
+    for (const k of await ARStorage.keys('chk_rel_')) {
+      const abierto = P?.doc && k === 'chk_rel_' + P.doc.rel.id ? P.doc : null;
+      const d = abierto || await ARStorage.get(k);
+      if (d?.rel?.constancia_ref !== String(refLocal)) continue;
+      d.rel.constancia_id = cid; d.rel.constancia_ref = null; d._dirty = true;
+      await ARStorage.set(k, d);
+    }
+  }
   const nombreBase = s => String(s || '').split(' — ')[0].trim().toLowerCase();
   async function buscarLocalEmpezado(o) {
     const limite = Date.now() - 24 * 3600 * 1000;
@@ -238,7 +270,7 @@ textarea.pl-in{min-height:64px;resize:vertical}
     for (const k of await ARStorage.keys('chk_rel_')) {
       const d = await ARStorage.get(k);
       const r = d?.rel;
-      if (!r || r.estado === 'cerrado' || !d.instancias?.length) continue;
+      if (!r || r.estado === 'cerrado' || !d.instancias?.length || esDeOtra(r, o)) continue;
       if (new Date(r.iniciado_en || 0).getTime() < limite) continue;
       // Si ya está atado a otra constancia real, es de esa (el técnico eligió "Empezar una nueva").
       const cid = Number(o.constanciaId);
@@ -254,12 +286,13 @@ textarea.pl-in{min-height:64px;resize:vertical}
   async function cargarRelevamiento(o) {
     const idx = claveIdx(o.visitaId, o.constanciaId, o.destinoId);
     const id = await ARStorage.get(idx);
-    let doc = id ? await ARStorage.get('chk_rel_' + id) : null;
-    if (!doc) {
+    let doc = await buscarDeConstancia(o) || (id ? await ARStorage.get('chk_rel_' + id) : null);
+    if (doc && esDeOtra(doc.rel, o)) doc = null;
+    if (!doc && !o.nueva) {
       doc = await buscarLocalEmpezado(o);
       if (doc) toast('Seguís con las planillas que habías empezado ✓', 'info', 3500);
     }
-    if (!doc) doc = await buscarEnServidor(o.visitaId, o.destinoId);
+    if (!doc) doc = await buscarEnServidor(o);
     if (!doc) {
       doc = {
         rel: { id: uuid(), visita_id: o.visitaId || null, constancia_id: null, destino_id: o.destinoId || null,
@@ -269,7 +302,8 @@ textarea.pl-in{min-height:64px;resize:vertical}
       };
     }
     const cid = Number(o.constanciaId);
-    if (Number.isInteger(cid) && cid > 0 && doc.rel.constancia_id !== cid) { doc.rel.constancia_id = cid; doc._dirty = true; }
+    if (Number.isInteger(cid) && cid > 0 && doc.rel.constancia_id !== cid) { doc.rel.constancia_id = cid; doc.rel.constancia_ref = null; doc._dirty = true; }
+    else if (!doc.rel.constancia_id && o.constanciaId) { doc.rel.constancia_ref = String(o.constanciaId); doc.rel.constancia_aparte = !!o.nueva; }
     await ARStorage.set(idx, doc.rel.id);
     return doc;
   }
@@ -361,15 +395,36 @@ textarea.pl-in{min-height:64px;resize:vertical}
   }
 
   // ── instancias ──────────────────────────────────────────────────────────
+  // Lugares de la constancia: cada chequeo queda en el que está elegido. Con más
+  // de uno, los temas que van una sola vez (EPP, orden…) van una vez por lugar.
+  const lugares = () => P.o.lugares || [];
+  const varios = () => lugares().length > 1;
+  function lugarActual() {
+    const l = lugares();
+    if (!l.length) return null;
+    const ultimo = P.lugar || P.doc.instancias[P.doc.instancias.length - 1]?.datos?.lugar;
+    return l.find(x => x.texto === ultimo) || l[0];
+  }
+  const mismoLugar = i => !varios() || i.datos?.lugar === lugarActual().texto;
+  const conLugar = (texto, i) => texto + (i.datos?.lugar && i.datos.lugar !== i.etiqueta ? ' · ' + i.datos.lugar : '');
+  function ponerLugar(inst, l) {
+    const repetible = P.mod[inst.modulo_codigo]?.repetible;
+    inst.datos = inst.datos || {};
+    if (l) { inst.datos.lugar = l.texto; inst.datos.lugar_sector = l.sector || ''; }
+    if (!repetible) inst.etiqueta = varios() && l ? l.texto : null;
+  }
+
   function agregarInstancia(codigo, etiqueta, datos) {
     const m = P.mod[codigo];
     if (!m) return null;
     if (!m.repetible) {
-      const ya = P.doc.instancias.find(i => i.modulo_codigo === codigo);
+      const ya = P.doc.instancias.find(i => i.modulo_codigo === codigo && mismoLugar(i));
       if (ya) return ya;
     }
     const inst = { id: uuid(), modulo_codigo: codigo, etiqueta: etiqueta || (m.repetible ? '' : null), datos: datos ? { ...datos } : {} };
     if (etiqueta && m.repetible) inst.datos.nombre = etiqueta;
+    delete inst.datos.lugar; delete inst.datos.lugar_sector; // los de la visita anterior
+    ponerLugar(inst, lugarActual());
     P.doc.instancias.push(inst);
     return inst;
   }
@@ -380,7 +435,7 @@ textarea.pl-in{min-height:64px;resize:vertical}
     for (const c of pl.modulos) {
       const m = P.mod[c];
       if (!m) continue;
-      if (P.doc.instancias.some(i => i.modulo_codigo === c)) continue;
+      if (P.doc.instancias.some(i => i.modulo_codigo === c && mismoLugar(i))) continue;
       if (m.repetible) {
         const conocidas = (P.ctx.instancias_conocidas || []).filter(k => k.modulo_codigo === c);
         if (conocidas.length) conocidas.forEach(k => agregarInstancia(c, k.etiqueta, k.datos));
@@ -410,7 +465,7 @@ textarea.pl-in{min-height:64px;resize:vertical}
 
   function nombreInst(inst) {
     const m = P.mod[inst.modulo_codigo];
-    return (m ? m.nombre : inst.modulo_codigo) + (inst.etiqueta ? ' · ' + inst.etiqueta : '');
+    return conLugar((m ? m.nombre : inst.modulo_codigo) + (inst.etiqueta ? ' · ' + inst.etiqueta : ''), inst);
   }
 
   // ── pintar ──────────────────────────────────────────────────────────────
@@ -527,14 +582,16 @@ textarea.pl-in{min-height:64px;resize:vertical}
       return h + '</div>';
     }
 
+    if (varios()) h += `<div class="pl-sec">¿En qué lugar?</div><div style="margin-bottom:10px">${lugares().map(l => `<button class="pl-chip ${l.texto === lugarActual().texto ? 'on' : ''}" data-a="lugar" data-v="${esc(l.texto)}">${esc(l.texto)}</button>`).join('')}</div>`;
+
     // Con perfil del sistema EXIT: primero los temas de las actividades del
     // establecimiento; los demás quedan a mano en «Otros temas».
     const perfil = P.ctx.perfil;
     const sug = new Set(perfil?.modulos_sugeridos || []);
     const tarjeta = m => {
-      const n = P.doc.instancias.filter(i => i.modulo_codigo === m.codigo).length;
+      const n = P.doc.instancias.filter(i => i.modulo_codigo === m.codigo && mismoLugar(i)).length;
       if (!m.repetible && n) return '';
-      const k = conocidasDe(m.codigo).length;
+      const k = m.repetible ? conocidasDe(m.codigo).length : 0;
       return `<div class="pl-card pl-row" data-a="add-mod" data-v="${m.codigo}" style="margin:0"><div class="n"><b>${esc(m.nombre)}</b>
         <small>${m.items.length} ítems${n ? ` · ya cargados: ${n}` : ''}${k ? ` · ${k} de visitas anteriores` : ''}</small></div></div>`;
     };
@@ -621,6 +678,8 @@ textarea.pl-in{min-height:64px;resize:vertical}
     const ocultos = (m.items || []).length - cat.length;
     const p = progreso(inst);
     let h = cabecera(nombreInst(inst), `${p.hechas} de ${p.total} respondidos`, 'inicio') + '<div class="pl-body" data-inst="' + inst.id + '">';
+    if (varios()) h += `<div class="pl-card"><label style="font-size:12px;color:var(--text2)">Lugar</label><select class="pl-in" data-f="lugar" data-id="${inst.id}">
+      ${lugares().some(l => l.texto === inst.datos?.lugar) ? '' : `<option value="">${esc(inst.datos?.lugar || 'Elegí el lugar')}</option>`}${lugares().map(l => `<option ${l.texto === inst.datos?.lugar ? 'selected' : ''}>${esc(l.texto)}</option>`).join('')}</select></div>`;
     const campos = m.campos_instancia || [];
     if (campos.length) {
       const faltan = campos.some(c => c.requerido && !inst.datos?.[c.clave]);
@@ -969,6 +1028,7 @@ textarea.pl-in{min-height:64px;resize:vertical}
       if (pl) { aplicarPlantilla(pl); guardar(); P.vista = 'inicio'; pintar(); }
       return;
     }
+    if (a === 'lugar') { P.lugar = v; return pintar(); }
     if (a === 'rubro') {
       P.rubro = v;
       try { localStorage.setItem(claveRubro(), v); } catch (err) { /* sin almacenamiento */ }
@@ -1111,6 +1171,11 @@ textarea.pl-in{min-height:64px;resize:vertical}
   async function onChange(e) {
     const el = e.target;
     if (el.dataset?.f === 'dato' && el.tagName === 'SELECT') return onInput(e);
+    if (el.dataset?.f === 'lugar' && P && editable()) {
+      const inst = P.doc.instancias.find(i => i.id === el.dataset.id), l = lugares().find(x => x.texto === el.value);
+      if (inst && l) { ponerLugar(inst, l); P.lugar = l.texto; guardar(); pintar(); }
+      return;
+    }
     if (el.dataset?.f !== 'foto' || !P || !editable()) return;
     const lista = listaFotos(el.dataset.ft, el.dataset.fid);
     const file = el.files?.[0];
@@ -1128,8 +1193,12 @@ textarea.pl-in{min-height:64px;resize:vertical}
   // ── integración con la constancia ───────────────────────────────────────
   async function docDe(o) {
     const idx = claveIdx(o.visitaId, o.constanciaId, o.destinoId);
+    const propio = await buscarDeConstancia(o);
+    if (propio) return propio;
     const id = await ARStorage.get(idx);
-    if (id) return ARStorage.get('chk_rel_' + id);
+    const guardado = id ? await ARStorage.get('chk_rel_' + id) : null;
+    if (guardado && !esDeOtra(guardado.rel, o)) return guardado;
+    if (o.nueva) return null;
     const empezado = await buscarLocalEmpezado(o);
     if (empezado) await ARStorage.set(idx, empezado.rel.id);
     return empezado;
@@ -1152,12 +1221,12 @@ textarea.pl-in{min-height:64px;resize:vertical}
   // Para el paso "Planillas" de la constancia.
   async function resumenParaConstancia(o) {
     let doc = await docDe(o);
-    if (!doc && online() && o.visitaId) doc = await buscarEnServidor(o.visitaId, o.destinoId);
+    if (!doc && online()) doc = await buscarEnServidor(o);
     if (!doc) return null;
     const cat = await ARStorage.get('chk_catalogo');
     const nombres = Object.fromEntries((cat?.modulos || []).map(m => [m.codigo, m.nombre]));
     const r = resumir(doc.respuestas);
-    const nombreInst = i => (nombres[i.modulo_codigo] || i.modulo_codigo) + (i.etiqueta ? ' · ' + i.etiqueta : '');
+    const nombreInst = i => conLugar((nombres[i.modulo_codigo] || i.modulo_codigo) + (i.etiqueta ? ' · ' + i.etiqueta : ''), i);
     // Para el gráfico del PDF (22/12/2026): incumplimientos por criticidad y el índice de cada planilla.
     const ncPorCrit = { 1: 0, 2: 0, 3: 0 };
     for (const x of doc.respuestas) if (x.resultado === 'NC') { const c = [1, 2, 3].includes(Number(x.criticidad)) ? Number(x.criticidad) : 2; ncPorCrit[c]++; }
@@ -1185,7 +1254,7 @@ textarea.pl-in{min-height:64px;resize:vertical}
         severidad: c === 1 ? 'ALTA' : c === 2 ? 'MEDIA' : 'BAJA',
         estado: 'pendiente',
         normativa_incumplida: r.item_ref || '',
-        descripcion: [(nombres[inst.modulo_codigo] || inst.modulo_codigo) + (inst.etiqueta ? ' · ' + inst.etiqueta : ''), r.observacion,
+        descripcion: [conLugar((nombres[inst.modulo_codigo] || inst.modulo_codigo) + (inst.etiqueta ? ' · ' + inst.etiqueta : ''), inst), r.observacion,
           (r.fotos || []).length > 2 ? `(${r.fotos.length - 2} foto(s) más en el informe)` : ''].filter(Boolean).join(' — '),
         accion_correctiva: r.medida || '',
         plazo: c === 1 ? 'Inmediato' : r.plazo ? fmtFecha(r.plazo) : '',
@@ -1359,5 +1428,5 @@ textarea.pl-in{min-height:64px;resize:vertical}
     pintarAdmin();
   }
 
-  global.Planillas = { abrir, cerrar, precargar, sincronizarPendientes, resumenParaConstancia, desviosParaConstancia, abrirAdmin, estaAbierta, atras, _resumir: resumir };
+  global.Planillas = { abrir, cerrar, precargar, sincronizarPendientes, vincularConstancia, resumenParaConstancia, desviosParaConstancia, abrirAdmin, estaAbierta, atras, _resumir: resumir };
 })(window);
