@@ -367,11 +367,11 @@ router.post('/', auth, async (req, res) => {
   const { visita_id } = req.body;
   // nueva: otra constancia para la misma visita (otro lugar o cuadrilla).
   const nueva = req.body.nueva === true;
-  const ref = nueva ? String(req.body.origen_ref || '').slice(0, 80) : null;
+  const ref = String(req.body.origen_ref || '').slice(0, 80) || null;
   if (nueva && !ref) return res.status(400).json({ error: 'Falta el identificador de la constancia' });
   const empleadoId = req.user.empleadoId || null;
   try {
-    if (nueva) {
+    if (ref) {
       const { rows: [ya] } = await db.query('SELECT id, numero_informe FROM public.constancias WHERE origen_ref = $1 AND empleador_id = $2', [ref, req.user.empleadorId]);
       if (ya) return res.json({ ok: true, constancia: ya, existente: true });
     }

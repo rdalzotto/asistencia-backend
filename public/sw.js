@@ -7,7 +7,7 @@
 // actualización subida al servidor quedaba invisible para el usuario hasta
 // que se le ocurriera borrar el caché a mano. Con Network First evitamos eso.
 
-const CACHE_NAME = 'asistencia-v28';
+const CACHE_NAME = 'asistencia-v29';
 const EXTINTORES_CACHE = 'extintores-v2';
 
 // Assets que se cachean al instalar el SW (para poder abrir la app offline)
@@ -90,14 +90,19 @@ self.addEventListener('fetch', event => {
   // dejaba de ser realmente "siempre a la red" en esos casos. Forzando
   // no-store, esta llamada ignora esa caché HTTP y pega contra el servidor
   // de verdad en cada navegación.
+  // Espera máxima de 12 s: con la conexión cortada en silencio, abre la copia guardada.
+  const corte = new AbortController();
+  const reloj = setTimeout(() => corte.abort(), 12000);
   event.respondWith(
-    fetch(event.request, { cache: 'no-store' }).then(response => {
+    fetch(event.request, { cache: 'no-store', signal: corte.signal }).then(response => {
+      clearTimeout(reloj);
       if (response && response.status === 200 && response.type !== 'opaque') {
         const clone = response.clone();
         caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
       }
       return response;
     }).catch(() => {
+      clearTimeout(reloj);
       return caches.match(event.request).then(cached => {
         if (cached) return cached;
         if (esNavegacionOHtml) return caches.match('/index.html');

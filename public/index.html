@@ -1378,19 +1378,41 @@ let STATE = {
   ultimoMovimiento:null, contextoRemotoActivo:null,
 };
 
+let _sinRespuesta = 0; // cuándo se agotó la última espera
 async function api(path, opts={}) {
   const headers = {'Content-Type':'application/json'};
   if (STATE.token) headers['Authorization'] = 'Bearer ' + STATE.token;
+  // Espera máxima (24/12/2026): con la conexión cortada "en silencio" el pedido no
+  // terminaba nunca y la pantalla quedaba en "Cargando". Pasado el tiempo se trata
+  // como falta de señal. Los envíos con fotos tienen más tiempo, según su tamaño.
+  const { espera, ...resto } = opts;
+  const escribe = (opts.method || 'GET').toUpperCase() !== 'GET';
+  let limite = espera || (escribe ? Math.min(600000, 45000 + (opts.body?.length || 0) / 10) : 15000);
+  // Si recién no contestó, no se vuelve a esperar todo en cada pedido que sigue.
+  if ((espera || !escribe) && Date.now() - _sinRespuesta < 30000) limite = Math.min(limite, 4000);
+  const corte = new AbortController();
+  let reloj = setTimeout(() => corte.abort(), limite);
   let r;
   try {
-    r = await fetch(API + path, {...opts, headers:{...headers,...opts.headers}});
+    r = await fetch(API + path, {...resto, signal: corte.signal, headers:{...headers,...opts.headers}});
+    clearTimeout(reloj); _sinRespuesta = 0;
+    reloj = setTimeout(() => corte.abort(), 120000); // ya contestó: tiempo para bajar lo que falta
   } catch (e) {
+    clearTimeout(reloj);
+    if (corte.signal.aborted) _sinRespuesta = Date.now();
     // Falla de red (sin conexión, timeout, etc.) — no es un problema de sesión.
     const netErr = new Error('Sin conexión con el servidor');
     netErr.isNetworkError = true;
     throw netErr;
   }
-  const data = await r.json().catch(() => ({}));
+  let data;
+  try { data = await r.json(); }
+  catch (e) {
+    // Se cortó a mitad de la respuesta: es falta de señal, no una respuesta vacía.
+    if (corte.signal.aborted || e instanceof TypeError) { clearTimeout(reloj); const err = new Error('Sin conexión con el servidor'); err.isNetworkError = true; throw err; }
+    data = {};
+  }
+  clearTimeout(reloj);
   if (!r.ok) {
     const err = new Error(data.error || 'Error ' + r.status);
     err.status = r.status;
@@ -5145,12 +5167,13 @@ async function cargarTabVisitas() {
   const hoy = new Date().toISOString().split('T')[0];
   document.getElementById('vis-filtro-desde').value = hoy.slice(0,8)+'01';
   document.getElementById('vis-filtro-hasta').value = hoy;
+  const visitas = cargarVisitasAdmin(); // sin esperar la lista de empleados
   try {
     const emps = await api('/config/empleados');
     const sel = document.getElementById('vis-filtro-empleado');
     sel.innerHTML = '<option value="">Todos</option>'+emps.map(e=>'<option value="'+e.id+'">'+e.nombre+' '+e.apellido+'</option>').join('');
   } catch {}
-  await cargarVisitasAdmin();
+  await visitas;
 }
 
 async function cargarVisitasAdmin() {
@@ -5167,7 +5190,17 @@ async function cargarVisitasAdmin() {
     // (programadas, completadas, suspendidas, canceladas — sin importar cuándo fueron)
     let url = filtroCliente ? '/visitas?' : ('/visitas?desde='+desde+'&hasta='+hasta+'&');
     if (empId) url+='empleado_id='+empId;
-    let visitas = await api(url.replace(/[?&]$/,''));
+    url = url.replace(/[?&]$/,'');
+    // Con señal guarda una copia; sin señal muestra la última guardada.
+    let visitas, guardado = null;
+    try {
+      visitas = await api(url);
+      try { await ARStorage.set('visitas_cache_adm_' + url, { visitas, guardado: new Date().toISOString() }); } catch {}
+    } catch (e) {
+      const c = esErrorDeConexion(e) ? await ARStorage.get('visitas_cache_adm_' + url).catch(() => null) : null;
+      if (!c) throw e;
+      visitas = c.visitas; guardado = c.guardado;
+    }
     if (filtroCliente) {
       visitas = visitas.filter(v => (v.destinos||[]).some(d => (d.cliente_nombre||'').toLowerCase().includes(filtroCliente)));
       if (filtroEstado!=='todas' && filtroEstado!=='activas') {
@@ -5183,7 +5216,7 @@ async function cargarVisitasAdmin() {
     document.getElementById('vis-total-visitas').textContent=visitas.length;
     document.getElementById('vis-total-km').textContent=totalKm.toFixed(1);
     document.getElementById('vis-total-viaticos').textContent='$'+totalVia.toFixed(0);
-    const pendNuevas = await htmlVisitasNuevasPendientes();
+    const pendNuevas = (guardado ? '<div style="font-size:12px;color:var(--orange);margin-bottom:10px">📴 Sin conexión con el servidor. Esta lista es la guardada el ' + new Date(guardado).toLocaleString('es-AR', { dateStyle: 'short', timeStyle: 'short' }) + '. <button class="btn btn-sm btn-secondary" onclick="cargarVisitasAdmin()">Reintentar</button></div>' : '') + await htmlVisitasNuevasPendientes();
     if (!visitas.length) { cont.innerHTML = pendNuevas + '<p style="color:var(--text3);text-align:center;padding:16px">Sin visitas '+(filtroCliente?'para ese cliente':'en el período')+'</p>'; return; }
     cont.innerHTML = pendNuevas + visitas.map(v => renderTarjetaVisita(v,true)).join('');
   } catch { cont.innerHTML = (await htmlVisitasNuevasPendientes().catch(() => '')) + '<p style="color:var(--red);text-align:center;padding:16px">Error cargando visitas — si no hay señal, las visitas guardadas en este teléfono aparecen arriba</p>'; }
@@ -7380,7 +7413,9 @@ async function abrirConstancia(visitaId, visitaDatos) {
 
   CONST_STATE = {constanciaId:null,visitaId,pasoActual:0,datos:{},selecciones:{tipo_visita:[],frente_trabajo:[],actividad:[],normativa:[]},personal:[],equipos:[],acciones:{verificaciones:'',indicaciones:'',charla:'',documentacion:''},desvios:[],firmas:{},itemsMenu:{},offline:false,pendienteSync:false};
   CONST_STATE.offline = !navigator.onLine;
-  if (visitaDatos?.nueva) { CONST_STATE.nueva = true; CONST_STATE.origenRef = 'c-' + (window.crypto?.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2)); }
+  if (visitaDatos?.nueva) CONST_STATE.nueva = true;
+  // Identificador propio: si el pedido se corta y se repite, el servidor no la crea dos veces.
+  if (!visitaDatos?.constanciaId) { CONST_STATE.origenRef = 'c-' + (window.crypto?.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random().toString(36).slice(2)); }
 
   // Pre-completar con datos de la visita si es constancia nueva
   if (visitaDatos && visitaDatos.espontanea) {
@@ -7439,7 +7474,7 @@ async function abrirConstancia(visitaId, visitaDatos) {
     }
     const data = guardada ? { constancia: { id: guardada.constanciaId, numero_informe: '' } } : visitaDatos?.constanciaId
       ? { constancia: { id: visitaDatos.constanciaId, numero_informe: visitaDatos.numeroInforme || '' }, existente: true }
-      : await api('/constancias', {method:'POST', body:JSON.stringify({visita_id:visitaId, ...(CONST_STATE.nueva ? {nueva:true, origen_ref:CONST_STATE.origenRef} : {})})});
+      : await api('/constancias', {method:'POST', espera:15000, body:JSON.stringify({visita_id:visitaId, nueva:!!CONST_STATE.nueva, origen_ref:CONST_STATE.origenRef})});
     CONST_STATE.constanciaId = data.constancia.id;
     document.getElementById('const-header-numero').textContent = data.constancia.numero_informe || '';
     if (data.existente) {
