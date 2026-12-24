@@ -21,6 +21,7 @@ const RIESGOS = {
   VUELCO: 'Vuelco o desplazamiento del vehículo o grúa', IZAJE: 'Golpe o aplastamiento por carga suspendida',
   POSTE: 'Caída o rotura del poste', POZO: 'Caída a pozo o derrumbe de zanja', CORTE: 'Golpes, cortes y proyección de partículas',
   OPT: 'Daño en los ojos por fibra o fuente óptica', TERC: 'Daños a terceros o mordeduras', EMER: 'Respuesta tardía ante una emergencia',
+  AGR: 'Agresión de terceros',
   ORG: 'Falta de organización y control del trabajo',
 };
 
@@ -135,6 +136,35 @@ const MODULOS = [
       ['E8.04', 'Taladro con doble aislación y cable sano', null, 'BP', 2, 'B', 'Cambiar la herramienta.', 'ELEC', ['DOM4']],
       ['E8.05', 'Al perforar se protegen ojos y oídos', null, 'BP', 2, 'B', 'Colocarse la protección.', 'CORTE', ['DOM5']],
     ] },
+  // Sector Conexiones y Recupero de Energía. Unido a los procedimientos PCX 1 a 10 del
+  // manual de la Cooperativa (sept. 2025, rev. 1). Los EPP no reemplazan la habilitación.
+  { codigo: 'E10', nombre: 'Conexiones, suspensión y corte de suministro', repetible: true, orden: 210,
+    descripcion: 'Uno por suministro. Indicar qué procedimiento se está haciendo.',
+    campos: [
+      { clave: 'nombre', etiqueta: 'Suministro o medidor', tipo: 'texto', requerido: true },
+      { clave: 'pcx', etiqueta: 'Procedimiento', tipo: 'opcion', requerido: true, opciones: ['PCX 1', 'PCX 2', 'PCX 3', 'PCX 4', 'PCX 5', 'PCX 6', 'PCX 7', 'PCX 8', 'PCX 9', 'PCX 10', 'Conexión clandestina (sin procedimiento)'] },
+      { clave: 'tension', etiqueta: '¿La red quedó con tensión durante la maniobra?', tipo: 'si_no', requerido: true },
+    ],
+    items: [
+      '#Antes de empezar',
+      ['E10.01', 'La cuadrilla tiene el procedimiento de la tarea y lo está siguiendo', null, 'BP', 2, 'B', 'Repasar el procedimiento antes de seguir.', 'ORG', []],
+      ['E10.02', 'Se evaluó hacer la tarea con la línea cortada', null, 'BP', 2, 'B', 'Consultar con el responsable si se puede cortar.', 'ELEC', []],
+      ['E10.03', 'Si la red queda con tensión, la maniobra la hace solo personal habilitado para trabajos con tensión', null, 'BP', 1, 'B', 'Detener la maniobra: cortar la línea o convocar personal habilitado.', 'ELEC', []],
+      ['E10.04', 'Trabajan al menos dos personas, comunicadas entre sí', null, 'BP', 1, 'B', 'No iniciar la maniobra con una sola persona.', 'EMER', []],
+      ['E10.05', 'Se comprobó que no entra tensión desde la instalación del usuario', null, 'BP', 1, 'B', 'Suspender la tarea e informar al usuario y al responsable.', 'ELEC', []],
+      ['E10.06', 'El usuario no está consumiendo: interruptor general abierto', null, 'BP', 1, 'B', 'No conectar ni desconectar con consumo; avisar al responsable.', 'ARCO', []],
+      '#Durante la maniobra',
+      ['E10.07', 'Guantes aislantes revisados antes de usarlos y puestos antes de acercarse a la red', null, 'BP', 1, 'B', 'Bajar o alejarse y colocarse los guantes.', 'ELEC', []],
+      ['E10.08', 'Protección facial contra arco y ropa apta puestas al abrir cajas, tomar fusibles o trabajar en borneras', null, 'BP', 1, 'B', 'Detener la maniobra hasta contar con la protección.', 'ARCO', []],
+      ['E10.09', 'Las partes con tensión cercanas están cubiertas con mantas o protectores', null, 'BP', 1, 'B', 'Cubrir antes de seguir.', 'ELEC', []],
+      ['E10.10', 'Alfombra aislante colocada en trabajos a nivel del suelo', null, 'BP', 2, 'B', 'Colocar la alfombra.', 'ELEC', []],
+      ['E10.11', 'Neutro y fases se conectan o desconectan en el orden del procedimiento', null, 'BP', 1, 'B', 'Detener y consultar al responsable.', 'ELEC', []],
+      '#Al terminar',
+      ['E10.12', 'Se midió el resultado y la caja quedó cerrada y precintada, sin partes con tensión al alcance', null, 'BP', 1, 'B', 'No retirarse hasta dejarla segura.', 'TERC', []],
+      '#Situaciones con el usuario',
+      ['E10.13', 'La cuadrilla puede retirarse si hay amenazas, y sabe a quién avisar', null, 'BP', 1, 'B', 'Retirarse y avisar al responsable.', 'AGR', []],
+      ['E10.14', 'Ante una conexión clandestina no se interviene hasta que el responsable defina cómo hacerlo', null, 'BP', 1, 'B', 'Detener la tarea y pedir instrucciones.', 'ELEC', []],
+    ] },
   { codigo: 'E9', nombre: 'Herramientas, emergencias y orden', repetible: false, orden: 209,
     descripcion: 'Cierre de toda visita.', campos: [],
     items: [
@@ -156,6 +186,7 @@ const PLANTILLAS = [
   { codigo: 'P-EBT', nombre: 'Obras en baja tensión', nivel: 'B', modulos: ['E0', 'E1', 'E2', 'E3', 'E4', 'E5', 'E9'], descripcion: 'Postes, preensamblado, tableros y medidores.' },
   { codigo: 'P-EMT', nombre: 'Intervenciones en media tensión', nivel: 'B', modulos: ['E0', 'E1', 'E2', 'E3', 'E4', 'E6', 'E9'], descripcion: 'Cables subterráneos o aéreos, maniobras y fusibles.' },
   { codigo: 'P-EFO', nombre: 'Fibra óptica', nivel: 'B', modulos: ['E0', 'E1', 'E2', 'E3', 'E4', 'E7', 'E8', 'E9'], descripcion: 'Cajas, cableado e instalación en domicilios.' },
+  { codigo: 'P-ECX', nombre: 'Conexiones y recupero de energía', nivel: 'B', modulos: ['E0', 'E1', 'E2', 'E3', 'E4', 'E10', 'E9'], descripcion: 'Conexión, suspensión y corte de suministro (PCX 1 a 10).' },
 ];
 
 module.exports = { CATALOGO_ELECTRICO_VERSION, RIESGOS, MODULOS, PLANTILLAS };
