@@ -5841,6 +5841,16 @@ let _destinosCache=[];
 async function precargarConstanciasSinSenal() {
   try { await ARStorage.set('cache_destinos', await api('/config/destinos')); } catch {}
   try { await ARStorage.set('cache_constancia_items', await api('/constancias/items')); } catch {}
+  try { await ARStorage.set('cache_firmantes', await api('/constancias/responsables-destino')); } catch {}
+}
+
+// Empresa de la constancia abierta, por el nombre (la visita no guarda el número).
+async function empresaDeFirma() {
+  if (CONST_STATE.destinoId) return CONST_STATE.destinoId;
+  await cargarDestinosCache();
+  const igual = t => { const n = String(t || '').trim().toLowerCase(); return n ? _destinosCache.find(d => String(d.nombre || '').trim().toLowerCase() === n) : null; };
+  const d = igual(String(CONST_STATE.datos.establecimiento_sector || '').split(' — ')[0]) || igual((CONST_STATE.destinosVisita || [])[0]?.cliente_nombre);
+  return d ? d.id : _destinoDeConstancia();
 }
 
 async function cargarDestinosCache() {
@@ -7094,7 +7104,7 @@ let EXIT_LOGO_ACTUAL = EXIT_LOGO_DEFAULT; // se sobreescribe con logo del servid
     <div class="modal-handle"></div>
     <div class="modal-title" id="firma-titulo">Firma digital</div>
     <div class="form-group" id="firma-grupo-responsables" style="display:none">
-      <label>Responsable conocido</label>
+      <label>Ya firmaron por esta empresa — tocá para elegir</label>
       <select id="firma-responsables-select" onchange="seleccionarResponsableConocido(this.value)" style="background:var(--bg);border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text);padding:10px;font-size:14px;width:100%">
         <option value="">— Seleccioná o ingresá uno nuevo —</option>
       </select>
@@ -9017,21 +9027,21 @@ function abrirFirma(tipo) {
   setTimeout(_tryInit,150);
   // Cargar responsables conocidos en background si es cliente
   if (esCliente) {
-    const destinos = CONST_STATE.destinosVisita || [];
-    const destinoId = destinos.length === 1 ? destinos[0].destino_id : (destinos[0]?.destino_id || null);
-    CONST_STATE._firmaDestinoId = destinoId;
-    if (destinoId) {
-      // Responsables que ya firmaron antes + contactos de planta del CRM
-      // (estos últimos de la copia guardada en la tablet: funcionan sin señal).
-      Promise.all([
-        api('/constancias/responsables-destino?destino_id=' + destinoId).catch(() => []),
+    CONST_STATE._firmaDestinoId = null;
+    empresaDeFirma().catch(() => null).then(destinoId => {
+      if (!destinoId) return;
+      CONST_STATE._firmaDestinoId = destinoId;
+      // Quienes ya firmaron antes + contactos de planta del CRM. Primero la copia
+      // guardada en la tablet (sale enseguida y sin señal).
+      return Promise.all([
+        ARStorage.get('cache_firmantes').then(l => l ? l.filter(r => r.destino_id == destinoId) : api('/constancias/responsables-destino?destino_id=' + destinoId)).catch(() => []),
         ARStorage.get('crm_establecimientos').catch(() => null),
       ]).then(([previos, crmCache]) => {
         const est = buscarEstablecimientoCrm(crmCache?.establecimientos, { destinoId });
         const vistos = new Set();
         const lista = [
-          ...(est?.contactos || []).map(c => ({ nombre_apellido: c.nombre, cargo: c.cargo, origen: 'CRM' })),
           ...(previos || []),
+          ...(est?.contactos || []).map(c => ({ nombre_apellido: c.nombre, cargo: c.cargo, origen: 'CRM' })),
         ].filter(r => { const k = (r.nombre_apellido || '').toLowerCase().trim(); if (!k || vistos.has(k)) return false; vistos.add(k); return true; });
         sel.innerHTML = '<option value="">— Seleccioná o ingresá uno nuevo —</option>';
         lista.forEach(r => {
@@ -9041,8 +9051,8 @@ function abrirFirma(tipo) {
           sel.appendChild(opt);
         });
         grpResp.style.display = lista.length ? 'block' : 'none';
-      }).catch(() => { grpResp.style.display = 'none'; });
-    } else { grpResp.style.display = 'none'; }
+      });
+    }).catch(() => { grpResp.style.display = 'none'; });
   }
 }
 
@@ -9111,6 +9121,12 @@ async function confirmarFirma() {
         constanciaId:_id, tipo, destinoId:CONST_STATE._firmaDestinoId||null,
         firma:{nombre_apellido:nombre,cargo,matricula,dni,firma_svg},
       }));
+  }
+  // Queda para la próxima, aunque no haya señal. Sin el DNI.
+  if (tipo === 'cliente' && CONST_STATE._firmaDestinoId) {
+    const idEmp = CONST_STATE._firmaDestinoId;
+    ARStorage.get('cache_firmantes').then(l => ARStorage.set('cache_firmantes', [{ destino_id: idEmp, nombre_apellido: nombre, cargo },
+      ...(l || []).filter(r => !(r.destino_id == idEmp && r.nombre_apellido.trim().toLowerCase() === nombre.toLowerCase()))])).catch(() => {});
   }
   if(tipo==='tecnico'||tipo==='responsable_exit') {
     api('/constancias/firma-guardada',{method:'POST',body:JSON.stringify({nombre_apellido:nombre,cargo,matricula,firma_svg,tipo})}).catch(()=>{});

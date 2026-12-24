@@ -11,6 +11,7 @@ const { auth, soloAdmin } = require('../middleware/auth');
 // 26/11/2026). El nivel lo recalcula el servidor con la misma regla.
 const Riesgo5x5 = require('../../public/js/riesgo5x5.js');
 const Lugares = require('../../public/js/lugares.js');
+const Firmantes = require('../services/firmantesService');
 for (const sql of [
   'ALTER TABLE public.constancia_desvios ADD COLUMN IF NOT EXISTS probabilidad INTEGER',
   'ALTER TABLE public.constancia_desvios ADD COLUMN IF NOT EXISTS severidad_valor INTEGER',
@@ -221,15 +222,20 @@ router.patch('/destino-logo/:destino_id', auth, async (req, res) => {
 // DNI NO se guarda ni se devuelve acá: queda solo en la firma de cada
 // constancia (constancia_firmas.dni) — decisión de Rogelio 27/09/2026.
 router.get('/responsables-destino', auth, async (req, res) => {
+  // Sin destino_id devuelve todos: la tablet los guarda para usarlos sin señal.
   const { destino_id } = req.query;
-  if (!destino_id) return res.status(400).json({ error: 'destino_id requerido' });
   try {
-    const { rows } = await db.query(`
-      SELECT id, nombre_apellido, cargo
-      FROM public.responsables_destino
-      WHERE destino_id = $1 AND empleador_id = $2 AND activo = true
-      ORDER BY creado_en DESC
-    `, [destino_id, req.user.empleadorId]);
+    const e = [req.user.empleadorId];
+    const [destinos, firmas, guardados] = await Promise.all([
+      db.query('SELECT id, nombre FROM public.destinos_externos WHERE empleador_id = $1 AND activo = TRUE ORDER BY id', e),
+      db.query(`SELECT c.establecimiento_sector AS lugar, f.nombre_apellido, f.cargo, f.firmado_en AS fecha
+                  FROM public.constancia_firmas f JOIN public.constancias c ON c.id = f.constancia_id
+                 WHERE c.empleador_id = $1 AND c.eliminada_en IS NULL AND f.tipo = 'cliente'
+                 ORDER BY f.firmado_en DESC LIMIT 3000`, e),
+      db.query('SELECT destino_id, nombre_apellido, cargo, activo, creado_en FROM public.responsables_destino WHERE empleador_id = $1', e),
+    ]);
+    const rows = Firmantes.armarLista(destinos.rows, firmas.rows, guardados.rows)
+      .filter((r) => !destino_id || String(r.destino_id) === String(destino_id));
     res.json(rows);
   } catch (err) {
     console.error('[CONST] responsables-destino error:', err.message);
@@ -576,18 +582,6 @@ router.post('/:id/firmas', auth, async (req, res) => {
       await db.query(`DELETE FROM public.firmas_guardadas WHERE usuario_id = $1 AND tipo = $2`, [req.user.id, tipo]);
       await db.query(`INSERT INTO public.firmas_guardadas (usuario_id, empleador_id, tipo, nombre_apellido, cargo, matricula, firma_svg) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
         [req.user.id, req.user.empleadorId, tipo, nombre_apellido, cargo, matricula||null, firma_svg]);
-    }
-    // Si es firma de cliente y viene destino_id, recordar nombre y cargo para
-    // autocompletar la próxima vez (sin DNI — ver /responsables-destino).
-    if (tipo === 'cliente' && destino_id && nombre_apellido) {
-      const { rows: exist } = await db.query(`
-        SELECT id FROM public.responsables_destino
-        WHERE destino_id = $1 AND empleador_id = $2 AND lower(nombre_apellido) = lower($3)
-      `, [destino_id, req.user.empleadorId, nombre_apellido]);
-      if (!exist.length) {
-        await db.query(`INSERT INTO public.responsables_destino (destino_id, empleador_id, nombre_apellido, cargo) VALUES ($1,$2,$3,$4)`,
-          [destino_id, req.user.empleadorId, nombre_apellido, cargo||null]);
-      }
     }
     res.json({ ok: true, firma });
   } catch (err) {
