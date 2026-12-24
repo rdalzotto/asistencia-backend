@@ -91,7 +91,7 @@ async function leerCatalogo(empleadorId) {
 }
 
 async function catalogoConCargaInicial(empleadorId) {
-  const { rows: [c] } = await db.query('SELECT count(*)::int AS n FROM public.chk_modulos WHERE empleador_id = $1', [empleadorId]);
+  const { rows: [c] } = await db.query('SELECT count(*)::int AS n FROM public.chk_modulos WHERE empleador_id = $1 AND origen = \'base\'', [empleadorId]);
   if (c.n === 0) {
     const client = await db.connect();
     try {
@@ -118,6 +118,80 @@ router.post('/catalogo/actualizar-base', auth, soloAdmin, async (req, res) => {
   } catch (err) {
     await client.query('ROLLBACK');
     console.error('[CHK] actualizar base:', err.message);
+    res.status(500).json({ error: 'Error interno' });
+  } finally { client.release(); }
+});
+
+// Importa un checklist completo desde un archivo (24/12/2026). Nunca toca el
+// catálogo base ni lo que Dirección editó. El archivo es la versión completa del
+// rubro: lo que ya no trae deja de ofrecerse, pero no se borra (hay visitas que lo usan).
+async function guardarChecklistImportado(client, empleadorId, { rubro, modulos, plantillas }) {
+  // De a una importación por vez y por empresa.
+  await client.query('SELECT pg_advisory_xact_lock(240712, $1::int)', [empleadorId]);
+  const choque = async (tabla, codigos) => (await client.query(
+    `SELECT codigo FROM public.${tabla} WHERE empleador_id = $1 AND codigo = ANY($2) AND NOT (origen = 'importado' AND rubro = $3) LIMIT 1`,
+    [empleadorId, codigos, rubro])).rows[0]?.codigo;
+  const usado = await choque('chk_modulos', modulos.map(m => m.codigo)) || await choque('chk_plantillas', plantillas.map(p => p.codigo));
+  if (usado) throw Object.assign(new Error(`El código ${usado} ya lo usa otro checklist.`), { visible: true });
+
+  const idPorCodigo = {};
+  let puntos = 0;
+  for (const m of modulos) {
+    const { rows: [mod] } = await client.query(`
+      INSERT INTO public.chk_modulos (empleador_id, codigo, nombre, rubro, descripcion, repetible, campos_instancia, orden, origen)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'importado')
+      ON CONFLICT (empleador_id, codigo) DO UPDATE SET nombre = EXCLUDED.nombre, descripcion = EXCLUDED.descripcion,
+        repetible = EXCLUDED.repetible, campos_instancia = EXCLUDED.campos_instancia, orden = EXCLUDED.orden, activo = TRUE
+      RETURNING id`,
+      [empleadorId, m.codigo, m.nombre, rubro, m.descripcion, m.repetible, JSON.stringify(m.campos), m.orden]);
+    idPorCodigo[m.codigo] = mod.id;
+    for (const it of m.items) {
+      await client.query(`
+        INSERT INTO public.chk_items (modulo_id, codigo, grupo, texto, ref_normativa, tipo, criticidad, nivel, medida_sugerida, foto_obligatoria_nc, orden, origen)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'importado')
+        ON CONFLICT (modulo_id, codigo) DO UPDATE SET
+          grupo = EXCLUDED.grupo, texto = EXCLUDED.texto, ref_normativa = EXCLUDED.ref_normativa,
+          tipo = EXCLUDED.tipo, criticidad = EXCLUDED.criticidad, nivel = EXCLUDED.nivel,
+          medida_sugerida = EXCLUDED.medida_sugerida, foto_obligatoria_nc = EXCLUDED.foto_obligatoria_nc,
+          orden = EXCLUDED.orden, activo = TRUE
+        WHERE chk_items.origen = 'importado' AND NOT chk_items.editado`,
+        [mod.id, it.codigo, it.grupo, it.texto, it.ref_normativa, it.tipo, it.criticidad, it.nivel, it.medida_sugerida, it.foto_obligatoria_nc, it.orden]);
+      puntos++;
+    }
+    await client.query(`UPDATE public.chk_items SET activo = FALSE
+      WHERE modulo_id = $1 AND origen = 'importado' AND NOT editado AND activo AND NOT (codigo = ANY($2))`, [mod.id, m.items.map(i => i.codigo)]);
+  }
+  const { rowCount: retirados } = await client.query(`UPDATE public.chk_modulos SET activo = FALSE
+    WHERE empleador_id = $1 AND origen = 'importado' AND rubro = $2 AND activo AND NOT (codigo = ANY($3))`, [empleadorId, rubro, modulos.map(m => m.codigo)]);
+  await client.query(`UPDATE public.chk_plantillas SET activo = FALSE
+    WHERE empleador_id = $1 AND origen = 'importado' AND rubro = $2 AND NOT (codigo = ANY($3))`, [empleadorId, rubro, plantillas.map(p => p.codigo)]);
+  for (const p of plantillas) {
+    const { rows: [pl] } = await client.query(`
+      INSERT INTO public.chk_plantillas (empleador_id, codigo, nombre, rubro, descripcion, nivel, origen)
+      VALUES ($1,$2,$3,$4,$5,$6,'importado')
+      ON CONFLICT (empleador_id, codigo) DO UPDATE SET nombre = EXCLUDED.nombre, descripcion = EXCLUDED.descripcion, nivel = EXCLUDED.nivel, activo = TRUE
+      RETURNING id`, [empleadorId, p.codigo, p.nombre, rubro, p.descripcion, p.nivel]);
+    await client.query('DELETE FROM public.chk_plantilla_modulos WHERE plantilla_id = $1', [pl.id]);
+    for (let i = 0; i < p.modulos.length; i++) {
+      await client.query('INSERT INTO public.chk_plantilla_modulos (plantilla_id, modulo_id, orden) VALUES ($1,$2,$3)', [pl.id, idPorCodigo[p.modulos[i]], i]);
+    }
+  }
+  return { temas: modulos.length, puntos, recorridas: plantillas.length, retirados };
+}
+
+router.post('/catalogo/importar', auth, soloAdmin, async (req, res) => {
+  const { error, datos } = svc.validarChecklistImportado(req.body);
+  if (error) return res.status(400).json({ error });
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const resultado = await guardarChecklistImportado(client, req.user.empleadorId, datos);
+    await client.query('COMMIT');
+    res.json({ ok: true, ...resultado });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    if (err.visible) return res.status(409).json({ error: err.message });
+    console.error('[CHK] importar checklist:', err.message);
     res.status(500).json({ error: 'Error interno' });
   } finally { client.release(); }
 });

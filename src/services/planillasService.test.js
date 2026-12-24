@@ -182,3 +182,30 @@ test('comparación con la visita anterior usa los mismos ítems', () => {
   assert.strictEqual(c.indice_antes, 16.7);  // 1 de 6
   assert.strictEqual(c.indice_ahora, 50);    // 3 de 6
 });
+
+// ── Checklists importados desde un archivo (24/12/2026) ──
+const CHECK = () => ({ formato: s.FORMATO_CHECKLIST, rubro: 'electrico',
+  modulos: [
+    { codigo: 'X1', nombre: 'Tema uno', repetible: false, items: [{ codigo: 'X1.01', texto: 'Punto uno', criticidad: 1 }, { codigo: 'X1.02', texto: 'Punto dos', criticidad: 2, referencia: 'Paso 3' }] },
+    { codigo: 'X2', nombre: 'Tema dos', repetible: true, campos: [{ clave: 'nombre', etiqueta: 'Nombre', tipo: 'texto', requerido: true }], items: [{ codigo: 'X2.01', texto: 'Otro', criticidad: 3 }] }],
+  plantillas: [{ codigo: 'PX', nombre: 'Recorrida', modulos: ['X1', 'X2'] }] });
+
+test('checklist importado: ordena, completa la referencia y pide foto en los críticos', () => {
+  const { error, datos } = s.validarChecklistImportado(CHECK());
+  assert.strictEqual(error, undefined);
+  const [a, b] = datos.modulos[0].items;
+  assert.deepStrictEqual([a.ref_normativa, a.foto_obligatoria_nc, a.orden], ['Buena práctica', true, 0]);
+  assert.deepStrictEqual([b.ref_normativa, b.foto_obligatoria_nc, b.orden], ['Paso 3', false, 1]);
+});
+
+test('checklist importado: rechaza archivos ajenos o con errores', () => {
+  const con = f => { const c = CHECK(); f(c); return s.validarChecklistImportado(c).error; };
+  assert.ok(s.validarChecklistImportado(null).error);
+  assert.ok(con(c => { c.formato = 'otro'; }));
+  assert.ok(con(c => { c.rubro = 'agro'; }), 'no puede pisar el catálogo base');
+  assert.match(con(c => { c.modulos[1].codigo = 'X1'; }), /repetido/);
+  assert.match(con(c => { c.modulos[0].items[1].codigo = 'X1.01'; }), /repetido/);
+  assert.match(con(c => { c.modulos[0].items[0].criticidad = 9; }), /criticidad/);
+  assert.match(con(c => { c.modulos[1].campos = []; }), /nombre/);
+  assert.match(con(c => { c.plantillas[0].modulos.push('NO'); }), /no está en el archivo/);
+});

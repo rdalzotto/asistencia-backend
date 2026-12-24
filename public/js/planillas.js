@@ -495,6 +495,20 @@ textarea.pl-in{min-height:64px;resize:vertical}
   // Pantalla de entrada: se elige el TEMA a chequear (uno solo va directo a él).
   // Si en el lugar aparece otro chequeo, se vuelve acá con "+ Otro chequeo".
   // Las plantillas (varios temas juntos) quedan como atajo opcional al final.
+  // Los checklists importados (ej.: red eléctrica) van aparte de los del campo.
+  // Se recuerda por establecimiento cuál se usó. «Otro hallazgo» está en todos.
+  const RUBROS = { agro: 'Campo', electrico: 'Red eléctrica y fibra' };
+  const nombreRubro = r => RUBROS[r] || (r.charAt(0).toUpperCase() + r.slice(1).replace(/_/g, ' '));
+  const claveRubro = () => 'chk_rubro_' + (P.o.destinoId || 'libre');
+  function rubroActual() {
+    const hay = new Set(P.cat.modulos.map(m => m.rubro || 'agro'));
+    let g = P.rubro;
+    if (!g) { try { g = localStorage.getItem(claveRubro()); } catch (e) { /* sin almacenamiento */ } }
+    if (!g) g = P.doc.instancias.map(i => P.mod[i.modulo_codigo]?.rubro).find(r => r && r !== 'agro')
+      || (P.ctx.instancias_conocidas || []).map(k => P.mod[k.modulo_codigo]?.rubro).find(r => r && r !== 'agro');
+    return hay.has(g) ? g : 'agro';
+  }
+
   function vAgregar() {
     const vacio = !P.doc.instancias.length;
     const presentes = new Set(P.doc.instancias.map(i => i.modulo_codigo + '|' + (i.etiqueta || '').toLowerCase()));
@@ -524,14 +538,18 @@ textarea.pl-in{min-height:64px;resize:vertical}
       return `<div class="pl-card pl-row" data-a="add-mod" data-v="${m.codigo}" style="margin:0"><div class="n"><b>${esc(m.nombre)}</b>
         <small>${m.items.length} ítems${n ? ` · ya cargados: ${n}` : ''}${k ? ` · ${k} de visitas anteriores` : ''}</small></div></div>`;
     };
+    const rubro = rubroActual();
+    const rubros = [...new Set(P.cat.modulos.map(m => m.rubro || 'agro'))];
+    if (rubros.length > 1) h += `<div style="margin-bottom:10px">${rubros.map(r => `<button class="pl-chip ${r === rubro ? 'on' : ''}" data-a="rubro" data-v="${esc(r)}">${esc(nombreRubro(r))}</button>`).join('')}</div>`;
+    const temas = [...P.cat.modulos.filter(m => (m.rubro || 'agro') === rubro && m.codigo !== 'M99'), ...P.cat.modulos.filter(m => m.codigo === 'M99')];
     if (perfil?.certificacion) h += `<div class="pl-card" style="font-size:13px">Certificación ${esc(perfil.certificacion.estandar)} (${esc(perfil.certificacion.estado)})${P.doc.rel.nivel !== 'C' ? ' · para revisar sus requisitos elegí el nivel Certificación, abajo' : ''}.</div>`;
-    if (sug.size) {
-      h += `<div class="pl-sec">Para este establecimiento</div><div class="pl-grid2">${P.cat.modulos.filter(m => sug.has(m.codigo)).map(tarjeta).join('')}</div>`;
-      h += `<details class="pl-card" style="margin-top:10px"><summary style="cursor:pointer;font-weight:600">Otros temas</summary><div class="pl-grid2" style="margin-top:8px">${P.cat.modulos.filter(m => !sug.has(m.codigo)).map(tarjeta).join('')}</div></details>`;
+    if (sug.size && rubro === 'agro') {
+      h += `<div class="pl-sec">Para este establecimiento</div><div class="pl-grid2">${temas.filter(m => sug.has(m.codigo)).map(tarjeta).join('')}</div>`;
+      h += `<details class="pl-card" style="margin-top:10px"><summary style="cursor:pointer;font-weight:600">Otros temas</summary><div class="pl-grid2" style="margin-top:8px">${temas.filter(m => !sug.has(m.codigo)).map(tarjeta).join('')}</div></details>`;
     } else {
-      h += `<div class="pl-grid2">${P.cat.modulos.map(tarjeta).join('')}</div>`;
+      h += `<div class="pl-grid2">${temas.map(tarjeta).join('')}</div>`;
     }
-    const pls = P.cat.plantillas || [];
+    const pls = (P.cat.plantillas || []).filter(p => (p.rubro || 'agro') === rubro);
     h += `<details class="pl-card" style="margin-top:14px"><summary style="cursor:pointer;font-weight:600">Recorrida completa: varios temas juntos</summary>
       <div style="font-size:12px;color:var(--text2);margin:8px 0">Solo si en esta visita toca revisar todo. Agrega varios temas de una vez; los que no uses se quitan.</div>
       ${pls.map(p => `<div class="pl-card pl-row" data-a="plantilla" data-v="${p.id}"><div class="n"><b>${esc(p.nombre)}</b>
@@ -951,6 +969,11 @@ textarea.pl-in{min-height:64px;resize:vertical}
       if (pl) { aplicarPlantilla(pl); guardar(); P.vista = 'inicio'; pintar(); }
       return;
     }
+    if (a === 'rubro') {
+      P.rubro = v;
+      try { localStorage.setItem(claveRubro(), v); } catch (err) { /* sin almacenamiento */ }
+      return pintar();
+    }
     if (a === 'elegir-volver') { P.eligiendo = null; return pintar(); }
     if (a === 'add-mod' || a === 'add-nueva') {
       const presentes = new Set(P.doc.instancias.map(i => i.modulo_codigo + '|' + (i.etiqueta || '').toLowerCase()));
@@ -1221,7 +1244,16 @@ textarea.pl-in{min-height:64px;resize:vertical}
         ${r.resultado.filter(x => !x.ok).map(x => `<div style="font-size:13px;color:var(--red)">Fila ${x.fila}: ${esc(x.error)}</div>`).join('')}`;
     }
     h += `</div><div class="pl-sec">Catálogo base</div><div class="pl-card"><div style="font-size:13px;margin-bottom:8px">Trae las correcciones del catálogo de EXIT que vengan con una actualización de la app. No pisa los ítems que Dirección editó ni los propios.</div>
-      <button class="btn btn-secondary btn-sm" data-adm="base">Actualizar catálogo base</button></div></div>`;
+      <button class="btn btn-secondary btn-sm" data-adm="base">Actualizar catálogo base</button></div>`;
+    h += `<div class="pl-sec">Checklists hechos para un cliente</div><div class="pl-card"><div style="font-size:13px;margin-bottom:8px">Carga un checklist preparado por EXIT desde un archivo (por ejemplo, el de red eléctrica). No cambia el catálogo base. Si ya estaba cargado, se actualiza; lo que el archivo ya no trae deja de ofrecerse, sin borrar las visitas hechas.</div>
+      <label class="btn btn-secondary btn-sm" style="cursor:pointer">📂 Elegir archivo<input type="file" accept=".json" hidden data-adm-checklist="1"></label>`;
+    if (A.checklist) {
+      const c = A.checklist;
+      h += `<div style="margin-top:12px;font-size:14px"><b>${esc(nombreRubro(String(c.rubro || '')))}</b>: ${c.modulos.length} temas y ${c.modulos.reduce((n, x) => n + (x.items || []).length, 0)} puntos.</div>
+        <ul style="font-size:13px;color:var(--text2);margin:6px 0 10px 18px">${c.modulos.map(x => `<li>${esc(x.nombre)} (${(x.items || []).length})</li>`).join('')}</ul>
+        <button class="btn btn-primary btn-sm" data-adm="checklist">Cargar este checklist</button>`;
+    }
+    h += '</div></div>';
     m.innerHTML = h;
   }
 
@@ -1292,6 +1324,16 @@ textarea.pl-in{min-height:64px;resize:vertical}
       } catch (err) { toast(err.message, 'error'); el.disabled = false; }
       return pintarAdmin();
     }
+    if (a === 'checklist') {
+      el.disabled = true;
+      try {
+        const r = await api('/planillas/catalogo/importar', { method: 'POST', body: JSON.stringify(A.checklist) });
+        A.checklist = null;
+        await catalogo();
+        toast(`Checklist cargado ✓ ${r.temas} temas y ${r.puntos} puntos`, 'success');
+      } catch (err) { toast(err.message, 'error', 6000); el.disabled = false; return; }
+      return pintarAdmin();
+    }
     if (a === 'base') {
       try { await api('/planillas/catalogo/actualizar-base', { method: 'POST' }); await catalogo(); toast('Catálogo base actualizado ✓', 'success'); }
       catch (err) { toast(err.message, 'error'); }
@@ -1299,6 +1341,16 @@ textarea.pl-in{min-height:64px;resize:vertical}
   }
 
   async function onChangeAdmin(e) {
+    if (A && e.target.dataset?.admChecklist) {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      try {
+        const c = JSON.parse(await f.text());
+        if (c?.formato !== 'exit-checklist-v1' || !Array.isArray(c.modulos)) throw new Error('formato');
+        A.checklist = c;
+      } catch (err) { A.checklist = null; toast('Ese archivo no es un checklist de EXIT', 'error', 6000); }
+      return pintarAdmin();
+    }
     if (!A || !e.target.dataset?.admFile) return;
     const file = e.target.files?.[0];
     if (!file) return;

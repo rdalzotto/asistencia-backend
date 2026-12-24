@@ -193,7 +193,63 @@ function perfilDeEstablecimiento(est) {
   return { actividades, certificacion, modulos_sugeridos: [...sug] };
 }
 
+// ── Checklists importados desde un archivo (24/12/2026) ─────────────────────
+// Los checklists hechos para un cliente no van en el código: se importan desde
+// un archivo y quedan en la base. Acá solo se revisa y se ordena el contenido.
+const FORMATO_CHECKLIST = 'exit-checklist-v1';
+
+function validarChecklistImportado(b) {
+  const mal = error => ({ error });
+  const txt = (v, max) => (v === undefined || v === null ? '' : String(v)).trim().slice(0, max);
+  if (!b || b.formato !== FORMATO_CHECKLIST) return mal('El archivo no es un checklist de EXIT.');
+  const rubro = txt(b.rubro, 30).toLowerCase();
+  if (!/^[a-z_]+$/.test(rubro) || rubro === 'agro') return mal('El rubro del checklist no es válido.');
+  if (!Array.isArray(b.modulos) || !b.modulos.length) return mal('El archivo no tiene temas.');
+  if (b.modulos.length > 60) return mal('El archivo tiene demasiados temas.');
+  const codigos = new Set(), modulos = [];
+  for (const m of b.modulos) {
+    const codigo = txt(m?.codigo, 12), nombre = txt(m?.nombre, 120);
+    if (!codigo || !nombre) return mal('Hay un tema sin código o sin nombre.');
+    if (codigos.has(codigo)) return mal(`El tema ${codigo} está repetido.`);
+    codigos.add(codigo);
+    if (!Array.isArray(m.items) || !m.items.length) return mal(`El tema ${codigo} no tiene puntos.`);
+    if (m.items.length > 80) return mal(`El tema ${codigo} tiene demasiados puntos.`);
+    const campos = [];
+    for (const c of Array.isArray(m.campos) ? m.campos : []) {
+      if (!/^[a-z_]+$/.test(txt(c?.clave, 30)) || !txt(c?.etiqueta, 120)) return mal(`El tema ${codigo} tiene un dato mal definido.`);
+      if (!['texto', 'numero', 'opcion', 'si_no', 'gps'].includes(c.tipo)) return mal(`El tema ${codigo} tiene un dato de tipo desconocido.`);
+      campos.push({ clave: txt(c.clave, 30), etiqueta: txt(c.etiqueta, 120), tipo: c.tipo, requerido: c.requerido === true,
+        ...(c.tipo === 'opcion' ? { opciones: (c.opciones || []).map(o => txt(o, 80)).filter(Boolean) } : {}) });
+    }
+    if (m.repetible && !campos.some(c => c.clave === 'nombre')) return mal(`Al tema ${codigo} le falta el dato «nombre».`);
+    const vistos = new Set(), items = [];
+    for (const i of m.items) {
+      const cod = txt(i?.codigo, 16), texto = txt(i?.texto, 400), criticidad = Number(i?.criticidad);
+      if (!cod || !texto) return mal(`El tema ${codigo} tiene un punto sin código o sin texto.`);
+      if (vistos.has(cod)) return mal(`El punto ${cod} está repetido.`);
+      vistos.add(cod);
+      if (![1, 2, 3].includes(criticidad)) return mal(`La criticidad del punto ${cod} no es válida.`);
+      items.push({ codigo: cod, grupo: txt(i.grupo, 120) || null, texto, ref_normativa: txt(i.referencia, 200) || 'Buena práctica',
+        tipo: ['L', 'BP', 'C'].includes(i.tipo) ? i.tipo : 'BP', criticidad, nivel: ['B', 'A', 'C'].includes(i.nivel) ? i.nivel : 'B',
+        medida_sugerida: txt(i.medida, 400) || null, foto_obligatoria_nc: criticidad === 1, orden: items.length });
+    }
+    modulos.push({ codigo, nombre, descripcion: txt(m.descripcion, 400) || null, repetible: m.repetible === true,
+      orden: Number.isInteger(m.orden) ? m.orden : 500 + modulos.length, campos, items });
+  }
+  const plantillas = [], pcods = new Set();
+  for (const p of Array.isArray(b.plantillas) ? b.plantillas : []) {
+    const codigo = txt(p?.codigo, 12), nombre = txt(p?.nombre, 120);
+    if (!codigo || !nombre || pcods.has(codigo)) return mal('Hay una recorrida sin código, sin nombre o repetida.');
+    pcods.add(codigo);
+    const falta = (p.modulos || []).find(c => !codigos.has(c));
+    if (falta || !(p.modulos || []).length) return mal(`La recorrida ${codigo} usa un tema que no está en el archivo.`);
+    plantillas.push({ codigo, nombre, descripcion: txt(p.descripcion, 400) || null, nivel: ['B', 'A', 'C'].includes(p.nivel) ? p.nivel : 'B', modulos: [...new Set(p.modulos)] });
+  }
+  return { datos: { rubro, modulos, plantillas } };
+}
+
 module.exports = {
+  FORMATO_CHECKLIST, validarChecklistImportado,
   perfilDeEstablecimiento,
   RESULTADOS, PESO, PLAZO_DIAS,
   resumir, calificar, resumirRelevamiento, plazoSugerido, validarEnvio,
