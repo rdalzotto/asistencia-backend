@@ -44,6 +44,11 @@
   function resumen(lugares) {
     return limpiar(lugares).map(l => [l.sectores.join(', '), nombreDe(l)].filter(Boolean).join(' · ')).filter(Boolean).join(' / ');
   }
+  // Hora argentina en que se tomó la ubicación.
+  function horaDe(l) {
+    const d = l && l.hora ? new Date(l.hora) : null;
+    return d && !isNaN(d) ? d.toLocaleString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).replace(',', '') : '';
+  }
   const mapa = l => `https://www.google.com/maps?q=${l.lat},${l.lng}`;
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -51,12 +56,12 @@
     const ls = limpiar(lugares).filter(l => l.nombre || l.sectores.length || l.lat !== null);
     if (!ls.length) return '';
     return `<div style="font-size:11px;font-weight:700;color:#555;text-transform:uppercase;margin:6px 0 4px">Sectores y lugares visitados</div>
-      <table><tr><th style="width:32%">Lugar</th><th>Sector</th><th style="width:30%">Coordenadas</th></tr>
+      <table><tr><th style="width:28%">Lugar</th><th>Sector</th><th style="width:28%">Ubicación GPS</th><th style="width:17%">Fecha y hora</th></tr>
       ${ls.map(l => `<tr><td style="font-weight:600">${esc(nombreDe(l) || '—')}</td><td>${esc(l.sectores.join(', ') || '—')}</td>
-        <td style="font-size:10.5px">${l.lat !== null ? `<a href="${esc(mapa(l))}" style="color:#1a6aaa">${l.lat.toFixed(6)}, ${l.lng.toFixed(6)}</a>${l.precision ? ` (±${Math.round(l.precision)} m)` : ''}` : '—'}</td></tr>`).join('')}</table>`;
+        <td style="font-size:10.5px">${l.lat !== null ? `<a href="${esc(mapa(l))}" style="color:#1a6aaa">${l.lat.toFixed(6)}, ${l.lng.toFixed(6)}</a>${l.precision ? ` (±${Math.round(l.precision)} m)` : ''}` : '—'}</td><td style="font-size:10.5px">${esc(horaDe(l) || '—')}</td></tr>`).join('')}</table>`;
   }
 
-  const publico = { VIA_PUBLICA, esViaPublica, limpiar, limpiarSectores, etiquetas, resumen, htmlInforme };
+  const publico = { VIA_PUBLICA, esViaPublica, limpiar, limpiarSectores, etiquetas, resumen, horaDe, htmlInforme };
   if (typeof module !== 'undefined' && module.exports) { module.exports = publico; return; }
 
   // ── Pantalla (paso 1 de la constancia). Usa CONST_STATE, api y toast de index.html ──
@@ -69,6 +74,8 @@
     return limpiarSectores([...(empresa()?.sectores || []), ...lista().flatMap(x => x.sectores || []), ...(l.sectores || [])]);
   }
   function repintar() { guardarDatosPasoActual(); renderConstanciaPaso(); guardarConstanciaTrasAccion(); }
+
+  const textoGps = l => `✓ ${l.lat}, ${l.lng}${l.precision ? ` (±${l.precision} m)` : ''}${horaDe(l) ? ' · ' + horaDe(l) : ''}${l.precision > 50 ? ' · ⚠ poco precisa: volvé a tomarla a cielo abierto' : ''}`;
 
   function html() {
     const ls = lista();
@@ -85,7 +92,7 @@
             return `<button type="button" data-s="${esc(s)}" onclick="Lugares.sector(${i},this.dataset.s)" style="border-radius:20px;padding:6px 12px;font-size:13px;cursor:pointer;border:1px solid ${on ? 'var(--accent)' : 'var(--border)'};background:${on ? 'rgba(0,212,255,.25)' : 'transparent'};color:${on ? 'var(--accent)' : 'var(--text2)'}">${on ? '✓ ' : ''}${esc(s)}</button>`; }).join('')}</div>
           <div style="display:flex;gap:8px;margin-bottom:8px"><input type="text" id="ci-sector-nuevo-${i}" onchange="Lugares.sectorNuevo(${i},true)" placeholder="Otro sector (varios: separalos con coma)" style="flex:1;min-width:0"><button type="button" class="btn btn-secondary btn-sm" onclick="Lugares.sectorNuevo(${i})">Agregar</button></div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-secondary btn-sm" onclick="Lugares.gps(${i})">📍 ${l.lat != null ? 'Actualizar ubicación' : 'Tomar ubicación'}</button>
-            <span id="ci-lugar-gps-${i}" style="font-size:12px;color:${l.lat != null ? 'var(--green)' : 'var(--text3)'}">${l.lat != null ? `✓ ${l.lat}, ${l.lng}${l.precision ? ` (±${l.precision} m)` : ''}` : via ? 'Falta la ubicación' : 'Opcional'}</span></div></div>`;
+            <span id="ci-lugar-gps-${i}" style="font-size:12px;color:${l.lat != null ? 'var(--green)' : 'var(--text3)'}">${l.lat != null ? textoGps(l) : via ? 'Falta la ubicación' : 'Opcional'}</span></div></div>`;
       }).join('')}
       <div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-secondary btn-sm" onclick="Lugares.agregar('via_publica')">+ 🛣 Vía pública u otro lugar</button>
       <button type="button" class="btn btn-secondary btn-sm" onclick="Lugares.agregar('establecimiento')">+ 🏭 Establecimiento</button></div></div>`;
@@ -117,18 +124,39 @@
     // Sin señal no se pierde: el sector queda en la constancia y el servidor lo aprende al guardarla.
     try { await api('/constancias/sectores/' + e.id, { method: 'POST', body: JSON.stringify({ sectores: nuevos }) }); } catch (x) { /* idem */ }
   }
-  const pedidos = new WeakSet();
+  const pedidos = new WeakSet(), enCurso = new WeakSet();
+  // En zona rural el GPS arranca con un punto grueso y mejora en unos segundos: se
+  // espera el bueno (hasta 40 s) y se queda con el más preciso. No necesita señal.
+  function mejorPosicion(avisar) {
+    return new Promise((ok, mal) => {
+      let mejor = null, listo = false, id = null;
+      const fin = err => {
+        if (listo) return;
+        listo = true; clearTimeout(t);
+        if (id !== null) navigator.geolocation.clearWatch(id);
+        if (mejor) ok(mejor); else mal(err || new Error('sin ubicación'));
+      };
+      const t = setTimeout(fin, 40000);
+      id = navigator.geolocation.watchPosition(p => {
+        if (!mejor || p.coords.accuracy < mejor.coords.accuracy) { mejor = p; avisar(p); }
+        if (mejor.coords.accuracy <= 15) fin();
+      }, e => { if (e.code === 1) fin(e); }, { enableHighAccuracy: true, maximumAge: 0, timeout: 40000 });
+      if (listo) navigator.geolocation.clearWatch(id);
+    });
+  }
   async function gps(i) {
     const l = lista()[i]; if (!l) return;
-    pedidos.add(l);
+    if (enCurso.has(l)) return;
+    enCurso.add(l); pedidos.add(l);
     const info = () => document.getElementById('ci-lugar-gps-' + lista().indexOf(l));
     if (info()) info().textContent = 'Buscando ubicación…';
     try {
-      const p = await new Promise((ok, mal) => navigator.geolocation.getCurrentPosition(ok, mal, { timeout: 15000, enableHighAccuracy: true, maximumAge: 0 }));
-      Object.assign(l, { lat: Number(p.coords.latitude.toFixed(7)), lng: Number(p.coords.longitude.toFixed(7)), precision: Math.round(p.coords.accuracy), hora: new Date().toISOString() });
-      if (info()) { info().style.color = 'var(--green)'; info().textContent = `✓ ${l.lat}, ${l.lng} (±${l.precision} m)`; }
+      const p = await mejorPosicion(q => { if (info()) info().textContent = `Afinando la ubicación… (±${Math.round(q.coords.accuracy)} m)`; });
+      Object.assign(l, { lat: Number(p.coords.latitude.toFixed(7)), lng: Number(p.coords.longitude.toFixed(7)), precision: Math.round(p.coords.accuracy), hora: new Date(p.timestamp || Date.now()).toISOString() });
+      if (info()) { info().style.color = 'var(--green)'; info().textContent = textoGps(l); }
       guardarConstanciaTrasAccion();
-    } catch (e) { if (info()) info().textContent = '⚠ No se pudo tomar la ubicación. Revisá que el GPS esté activado.'; }
+    } catch (e) { if (info()) info().textContent = (l.lat != null ? textoGps(l) + ' · ' : '') + '⚠ No se pudo tomar la ubicación. Revisá que el GPS esté activado y probá a cielo abierto.'; }
+    finally { enCurso.delete(l); }
   }
   // Al abrir el paso, toma sola la ubicación de los frentes que no la tienen.
   // Solo el último: los anteriores ya no son donde está el técnico.

@@ -21,7 +21,8 @@ test('lugares: una etiqueta por sector y lugar', () => {
 test('lugares: el informe escapa lo escrito y sale vacío si no hay nada', () => {
   assert.strictEqual(L.htmlInforme([]), '');
   assert.strictEqual(L.htmlInforme([{ tipo: 'establecimiento', nombre: '' }]), '');
-  const h = L.htmlInforme([{ tipo: 'via_publica', nombre: '<b>x</b>', lat: -31.4, lng: -58.02 }]);
+  const h = L.htmlInforme([{ tipo: 'via_publica', nombre: '<b>x</b>', lat: -31.4, lng: -58.02, hora: '2026-12-24T12:05:00.000Z' }]);
+  assert.ok(h.includes('24/12/2026 09:05'), 'hora argentina');
   assert.ok(!h.includes('<b>x</b>') && h.includes('-31.400000, -58.020000'));
 });
 
