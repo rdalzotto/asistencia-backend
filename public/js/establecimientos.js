@@ -285,6 +285,19 @@
     });
   }
 
+  // Logo del cliente para la constancia abierta: el del establecimiento o, si no
+  // tiene, el de otro del mismo cliente. Sale de la copia del dispositivo, sin señal.
+  async function ponerLogo() {
+    if (CONST_STATE.logoCliente || CONST_STATE.logoQuitado) return;
+    if (!_grupos.length) await cargar();
+    const n = String(CONST_STATE.datos.establecimiento_sector || '').split(' — ')[0].split(' / ')[0].trim().toLowerCase();
+    const id = Number(CONST_STATE.destinoId || (CONST_STATE.datos.lugares || []).find(l => l.destino_id)?.destino_id) || 0;
+    const d = _destinosCache.find(x => x.id === id) || (n && _destinosCache.find(x => String(x.nombre || '').trim().toLowerCase() === n));
+    if (!d) return;
+    const hermanos = grupoDe(d.id)?.items.map(i => i.id) || [];
+    CONST_STATE.logoCliente = d.logo_url || _destinosCache.find(x => x.logo_url && hermanos.includes(x.id))?.logo_url || null;
+  }
+
   // Responsables de los sectores de la constancia abierta, para proponerlos al enviar.
   async function responsables() {
     if (!_grupos.length) await cargar();
@@ -293,5 +306,5 @@
   const htmlResponsables = lista => lista.length ? `<div style="margin-bottom:16px"><div style="font-size:12px;color:var(--text2);font-weight:600;margin-bottom:8px;text-transform:uppercase">Responsables de los sectores visitados</div>
     ${lista.map(r => `<div style="background:var(--bg3);border-radius:8px;padding:8px 12px;margin-bottom:6px;font-size:13px"><b>${esc(r.sector)}</b>: ${r.nombre ? esc(r.nombre) + (r.emails.length ? '' : ' <span style="color:var(--orange)">(sin correo cargado)</span>') : '<span style="color:var(--orange)">sin responsable asignado</span>'}</div>`).join('')}</div>` : '';
 
-  global.Establecimientos = { elegirLugar, responsables, htmlResponsables, cargar, grupos: () => _grupos, grupoDe, grupoDeNombre, completar, paraEspontanea, limpiarEspontanea, lugaresEspontanea, paraVisita, paraConstancia, filasBuscador, abrir };
+  global.Establecimientos = { ponerLogo, elegirLugar, responsables, htmlResponsables, cargar, grupos: () => _grupos, grupoDe, grupoDeNombre, completar, paraEspontanea, limpiarEspontanea, lugaresEspontanea, paraVisita, paraConstancia, filasBuscador, abrir };
 })(window);

@@ -158,7 +158,8 @@
   }
   // Establecimiento propio del lugar (elegido del menú) o, si no tiene, la empresa.
   const destinoDe = l => (l.destino_id && (_destinosCache || []).find(d => d.id === Number(l.destino_id))) || null;
-  const grupo = () => Establecimientos.grupoDe(CONST_STATE.destinoId) || Establecimientos.grupoDeNombre(CONST_STATE.datos.establecimiento_sector);
+  const grupo = () => Establecimientos.grupoDe(CONST_STATE.destinoId) || Establecimientos.grupoDeNombre(CONST_STATE.datos.establecimiento_sector)
+    || Establecimientos.grupoDe(lista().find(l => l.destino_id)?.destino_id);
   function opcionesSector(l) {
     // Solo los sectores del establecimiento (o de la base, si es en la calle), sin
     // mezclar los de otros establecimientos del cliente (pedido de Rogelio, 28/12/2026).

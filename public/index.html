@@ -7442,9 +7442,9 @@ async function abrirConstancia(visitaId, visitaDatos) {
   if (visitaDatos && visitaDatos.espontanea) {
     // Constancia espontánea — sin visita programada
     if (visitaDatos.establecimiento) {
-      let lugar = visitaDatos.establecimiento;
-      if (visitaDatos.direccion) lugar += ' — ' + visitaDatos.direccion;
-      if (visitaDatos.localidad) lugar += ', ' + visitaDatos.localidad;
+      // El nombre va siempre separado con « — »: por ahí se reconoce la empresa.
+      const donde = [visitaDatos.direccion, visitaDatos.localidad].filter(Boolean).join(', ');
+      const lugar = visitaDatos.establecimiento + (donde ? ' — ' + donde : '');
       CONST_STATE.datos.establecimiento_sector = lugar;
     }
     if (visitaDatos.hora_inicio) CONST_STATE.datos.hora_inicio = visitaDatos.hora_inicio;
@@ -7537,6 +7537,7 @@ async function abrirConstancia(visitaId, visitaDatos) {
     CONST_STATE.pendienteSync = true;
     toast('Sin conexión — se guardará cuando haya señal', 'info', 4000);
   }
+  try { await Establecimientos.ponerLogo(); } catch {}
   // Cargar firmas guardadas por tipo (tecnico y responsable_exit son independientes)
   try {
     const ft = await api('/constancias/firma-guardada');
@@ -7574,7 +7575,7 @@ function cargarDatosConstanciaExistente(c) {
   if (c.estado) CONST_STATE.estadoConstancia = c.estado;
   // Guardar destino_id y logo del cliente (vienen del JOIN con destinos_externos)
   if (c.destino_id) CONST_STATE.destinoId = c.destino_id;
-  if (c.cliente_logo_url) CONST_STATE.logoCliente = c.cliente_logo_url;
+  if (c.cliente_logo_url && !CONST_STATE.logoQuitado && !CONST_STATE.logoCliente) CONST_STATE.logoCliente = c.cliente_logo_url;
   if (c.creado_en) CONST_STATE.fechaConstancia = c.creado_en;
   if (c.selecciones) c.selecciones.forEach(s => { if (!CONST_STATE.selecciones[s.categoria]) CONST_STATE.selecciones[s.categoria]=[]; if (CONST_STATE.selecciones[s.categoria].some(x => x.item_id == s.item_id && (x.texto_libre || null) === (s.texto_libre || null))) return; CONST_STATE.selecciones[s.categoria].push({item_id:s.item_id,texto_libre:s.texto_libre,nivel_riesgo:s.nivel_riesgo,normativa_frente:s.normativa_frente,verificacion:s.verificacion||null}); });
   if (c.personal?.length) CONST_STATE.personal = c.personal;
@@ -8668,6 +8669,7 @@ function cargarLogoCliente(input) {
 
 function quitarLogoCliente() {
   CONST_STATE.logoCliente = null;
+  CONST_STATE.logoQuitado = true;
   renderConstanciaPaso();
 }
 
@@ -9308,6 +9310,7 @@ async function generarPDFConstancia() {
   if (CONST_STATE.constanciaId && !String(CONST_STATE.constanciaId).startsWith('offline_')) {
     try { const c = await api('/constancias/' + CONST_STATE.constanciaId); cargarDatosConstanciaExistente(c); } catch {}
   }
+  try { await Establecimientos.ponerLogo(); } catch {}
   const numero = document.getElementById('const-header-numero')?.textContent || 'constancia';
   const hojasAnexo = await _hojasParaAnexoCap();
   CONST_STATE.hojasAnexo = hojasAnexo.length;
@@ -9935,7 +9938,7 @@ function generarHTMLConstancia() {
         <img data-logo-exit="1" src="" style="width:100%;height:auto;display:block">
       </div>
       <div style="flex:1;border-left:1px solid #d0dae8;padding-left:12px;margin-left:12px;display:flex;align-items:center;justify-content:center;min-height:40px">
-        <img data-logo-cliente="1" src="" style="max-width:100%;max-height:44px;width:auto;height:auto;object-fit:contain;display:${CONST_STATE.logoCliente ? 'block' : 'none'}">
+        <img data-logo-cliente="1" src="" style="max-width:100%;max-height:72px;width:auto;height:auto;object-fit:contain;display:${CONST_STATE.logoCliente ? 'block' : 'none'}">
       </div>
     </div>
     <div style="text-align:center;margin-bottom:10px">
