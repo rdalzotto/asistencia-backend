@@ -19,7 +19,7 @@ function informe(cambios = {}) {
     T(1, 45, 142, 8.8, 'Casco colocado [crítico]'), T(1, 505, 142, 8.8, 'No cumple'), T(1, 45, 126, 8.8, 'Un punto con un texto que no entra'), T(1, 518, 126, 8.8, 'Cumple'), T(1, 45, 116, 8.8, 'en un solo renglón'),
     T(1, 40, 16, 7.3, 'Visita HyS · pie'), T(1, 511, 16, 7.3, 'Página 1 de 2'),
     T(2, 45, 757, 8.8, 'Anteojos'), T(2, 535, 757, 8.8, 'N/A'), T(2, 45, 736, 9.3, 'Orden'), T(2, 534, 736, 9.3, 'N/A'), T(2, 45, 720, 8.8, 'Residuos'), T(2, 535, 720, 8.8, 'N/A'),
-    T(2, 52, 247, 11, 'CONFORMIDAD'), T(2, 106, 105, 9, 'Lic. Prueba'), T(2, 139, 94, 8, 'DNI 1'), T(2, 95, 83, 8, 'Auditor HyS'), T(2, 403, 105, 9, 'Una Persona'), T(2, 405, 94, 8, 'DNI 2'), T(2, 382, 83, 8, 'Responsable de la cuadrilla'),
+    T(2, 52, 247, 11, 'CONFORMIDAD'), T(2, 106, 105, 9, 'Lic. Prueba'), T(2, 95, 83, 8, 'Auditor HyS'), T(2, 403, 105, 9, 'Una Persona'), T(2, 405, 94, 8, 'DNI 2'), T(2, 382, 83, 8, 'Responsable de la cuadrilla'),
   ];
   return I.interpretar({ items, paginas: 2 });
 }
@@ -34,6 +34,7 @@ test('lee los datos, los puntos entre hojas y los desvíos', () => {
   assert.strictEqual(d.temas[0].puntos[1].texto, 'Un punto con un texto que no entra en un solo renglón');
   assert.deepStrictEqual(d.total, { cumple: 1, no_cumple: 1, na: 2, pct: 50 });
   assert.deepStrictEqual(d.desvios, [{ tema: 'EPP', texto: 'Casco colocado', critico: true, observacion: 'no lo tenía puesto', accion: 'inmediatamente corregido', fotos: '' }]);
+  assert.deepStrictEqual(d.firmas.map((f) => f.nombre), ['Lic. Prueba', 'Una Persona'], 'aunque falte el DNI');
   assert.strictEqual(d.responsable, 'Una Persona', 'si está vacío, lo toma de la firma');
   assert.deepStrictEqual(d.avisos, []);
 });

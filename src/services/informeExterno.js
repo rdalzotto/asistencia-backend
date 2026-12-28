@@ -104,13 +104,12 @@ function leerDesvios(items) {
   return out;
 }
 
+// Nombres al pie. El DNI puede faltar. Si firmaron o no, no se sabe por el texto: la firma
+// es una imagen, y eso lo mira quien valida.
 function leerFirmas(items) {
-  const f = [];
-  for (const i of items.filter((x) => /^DNI\b/i.test(x.s))) {
-    const cerca = items.filter((o) => o !== i && o.pag === i.pag && Math.abs(o.y - i.y) < 14 && (o.x > 300) === (i.x > 300));
-    f.push({ nombre: cerca.find((o) => o.y > i.y)?.s || '', cargo: cerca.find((o) => o.y < i.y)?.s || '' });
-  }
-  return f;
+  return items.filter((x) => x.t < 8.4 && /^(auditor|responsable)/i.test(x.s)).map((i) => ({
+    nombre: items.filter((o) => o.pag === i.pag && o.t > 8.4 && o.y > i.y && o.y - i.y < 32 && (o.x > 300) === (i.x > 300)).sort((a, b) => a.y - b.y)[0]?.s || '', cargo: i.s,
+  }));
 }
 
 // Cumplimiento: cumple / (cumple + no cumple). Los N/A no se cuentan.
@@ -143,8 +142,6 @@ function interpretar({ items, paginas }) {
   };
   // El responsable suele quedar vacío arriba, pero firma abajo.
   if (!doc.responsable) doc.responsable = doc.firmas.find((x) => /responsable/i.test(x.cargo))?.nombre || '';
-  if (doc.auditor && !doc.firmas.some((x) => clave(x.nombre) === clave(doc.auditor) || /auditor/i.test(x.cargo))) avisos.push(`No figura la firma de ${doc.auditor}.`);
-  if (!doc.firmas.some((x) => /responsable/i.test(x.cargo))) avisos.push('No figura la firma del responsable de la cuadrilla.');
   if (!doc.fecha) avisos.push('No pude leer la fecha.');
   if (!doc.tipo) avisos.push('No pude leer el tipo de trabajo.');
   if (!g) avisos.push('El informe no trae ubicación GPS.');
