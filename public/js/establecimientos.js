@@ -10,13 +10,14 @@
   'use strict';
   const L = global.Lugares;
   const esc = s => escHtml(s);
-  let _grupos = [], M = null, _pedido = false;
+  let _grupos = [], M = null, _pedido = null;
 
   async function cargar() {
     await cargarDestinosCache();
     let crm = null;
     try { crm = await ARStorage.get('crm_establecimientos'); } catch (e) { /* sin copia */ }
-    if (!crm && navigator.onLine && !_pedido) { _pedido = true; try { crm = await cargarCrmEstablecimientos(); } catch (e) { /* sin Sistema de Gestión */ } }
+    // Un solo pedido aunque se escriba rápido: los demás esperan la misma respuesta.
+    if (!crm && navigator.onLine) crm = await (_pedido = _pedido || cargarCrmEstablecimientos().catch(() => null));
     _grupos = L.agrupar(_destinosCache, crm?.establecimientos);
     return _grupos;
   }
