@@ -145,7 +145,9 @@
     // Solo los sectores del establecimiento (o de la base, si es en la calle), sin
     // mezclar los de otros establecimientos del cliente (pedido de Rogelio, 28/12/2026).
     const d = destinoDe(l) || (grupo() && empresa());
-    if (d) return limpiarSectores([...(d.sectores || []), ...(l.sectores || [])]);
+    // En la calle, solo los que trabajan afuera: los fijos (almacenes, laboratorio…) no.
+    const afuera = l.tipo === 'via_publica' && d ? (grupo()?.items.find(i => i.id === d.id)?.afuera || []) : [];
+    if (d) return limpiarSectores([...(afuera.length ? afuera : d.sectores || []), ...(l.sectores || [])]);
     return limpiarSectores([...(empresa()?.sectores || []), ...lista().flatMap(x => x.sectores || []), ...(l.sectores || [])]);
   }
   function repintar() { guardarDatosPasoActual(); renderConstanciaPaso(); guardarConstanciaTrasAccion(); }
