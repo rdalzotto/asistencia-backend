@@ -1,8 +1,9 @@
 // ── MENÚ DE ESTABLECIMIENTOS Y SECTORES DE UN CLIENTE (28/12/2026, pedido de Rogelio) ──
 // Al elegir una empresa con varios establecimientos se abre un menú con dos entradas:
-//   · «En un establecimiento»: aparecen todos sus sectores.
-//   · «En la vía pública»: los que trabajan afuera, de a uno, porque el informe va
-//     al responsable de ese sector, que está en el establecimiento donde tiene la base.
+//   · «Por establecimiento»: se elige el lugar y aparecen todos sus sectores.
+//   · «Por sector»: se elige el sector, de a uno, y dónde se lo encontró (vía pública
+//     o su base). El informe va al responsable de ese sector.
+// Si falta un sector se agrega ahí mismo, indicando de qué establecimiento depende.
 // Los establecimientos y a qué cliente pertenecen salen del Sistema de Gestión; los
 // sectores, de cada destino. Funciona sin señal con las copias del dispositivo.
 (function (global) {
@@ -36,18 +37,25 @@
   }
 
   const clave = (id, tipo, sector) => [id, tipo, sector || ''].join('|');
+  const estilo = on => `border-radius:20px;padding:9px 14px;font-size:14px;cursor:pointer;font-family:var(--font);border:1px solid ${on ? 'var(--accent)' : 'var(--border)'};background:${on ? 'rgba(0,212,255,.25)' : 'transparent'};color:${on ? 'var(--accent)' : 'var(--text)'}`;
   function chip(id, tipo, sector, texto) {
     const on = M.marcas.has(clave(id, tipo, sector));
-    return `<button type="button" data-m="${esc(clave(id, tipo, sector))}" aria-pressed="${on}" style="border-radius:20px;padding:9px 14px;font-size:14px;cursor:pointer;font-family:var(--font);border:1px solid ${on ? 'var(--accent)' : 'var(--border)'};background:${on ? 'rgba(0,212,255,.25)' : 'transparent'};color:${on ? 'var(--accent)' : 'var(--text)'}">${on ? '✓ ' : ''}${esc(texto || sector)}</button>`;
+    return `<button type="button" data-m="${esc(clave(id, tipo, sector))}" aria-pressed="${on}" style="${estilo(on)}">${on ? '✓ ' : ''}${esc(texto || sector)}</button>`;
   }
   const rotulo = t => `<div style="font-size:12px;color:var(--text2);margin:12px 0 6px">${t}</div>`;
   const fila = h => `<div style="display:flex;flex-wrap:wrap;gap:8px">${h}</div>`;
 
-  function vistaCalle(g) {
-    const con = g.items.filter(i => i.afuera.length);
-    if (!con.length) return `<p style="font-size:13px;color:var(--text2)">Todavía no hay sectores marcados como «Vía pública». Dirección los marca en «En un establecimiento», «Editar sectores».</p>`;
-    return `<div style="font-size:12px;color:var(--text2)">${M.varios ? 'Marcá los sectores a visitar.' : 'Elegí el sector que encontraste trabajando.'}</div>`
-      + con.map(i => rotulo('Base en ' + esc(i.corto)) + fila(i.afuera.map(s => chip(i.id, 'calle', s)).join(''))).join('');
+  const marcaDe = (id, s) => ['calle', 'local'].map(t => clave(id, t, s)).find(k => M.marcas.has(k));
+  function vistaSector(g) {
+    return `<div style="font-size:12px;color:var(--text2)">${M.varios ? 'Marcá los sectores a visitar.' : 'Elegí el sector que estás visitando.'}</div>`
+      + g.items.filter(i => i.sectores.length).map(i => rotulo('Depende de ' + esc(i.corto)) + fila(i.sectores.map(s => {
+        const on = !!marcaDe(i.id, s);
+        return `<button type="button" data-sector="${i.id}|${esc(s)}" aria-pressed="${on}" style="${estilo(on)}">${on ? '✓ ' : ''}${esc(s)}</button>`;
+      }).join('')) + i.afuera.filter(s => marcaDe(i.id, s)).map(s => {
+        const calle = M.marcas.has(clave(i.id, 'calle', s));
+        return `<div style="border:1px solid var(--accent);border-radius:10px;padding:10px 12px;margin-top:10px"><div style="font-size:13px;margin-bottom:8px">¿Dónde está trabajando <b>${esc(s)}</b>?</div>
+          <div style="display:flex;gap:8px">${[['calle', '🛣 En la vía pública', calle], ['local', '🏭 En ' + i.corto, !calle]].map(([t, txt, on]) => `<button type="button" data-donde="${esc(clave(i.id, t, s))}" aria-pressed="${on}" class="btn ${on ? 'btn-primary' : 'btn-secondary'} btn-sm" style="flex:1">${esc(txt)}</button>`).join('')}</div></div>`;
+      }).join('')).join('');
   }
   function vistaLocal(g) {
     return g.items.map(i => {
@@ -69,8 +77,9 @@
     caja.innerHTML = `<div style="background:var(--bg2);border-radius:16px;width:100%;max-width:560px;max-height:92vh;display:flex;flex-direction:column;overflow:hidden">
       <div style="padding:18px 18px 10px"><div style="font-size:17px;font-weight:700">¿Qué se visita?</div>
         <div style="font-size:12px;color:var(--text2);margin-top:2px">${esc(g.nombre)}</div></div>
-      <div style="display:flex;gap:8px;padding:0 18px 12px">${[['local', '🏭 En un establecimiento'], ['calle', '🛣 En la vía pública']].map(([v, t]) => `<button type="button" data-vista="${v}" aria-pressed="${M.vista === v}" class="btn ${M.vista === v ? 'btn-primary' : 'btn-secondary'}" style="flex:1;font-size:13px;padding:11px 8px">${t}</button>`).join('')}</div>
-      <div data-lista style="overflow-y:auto;padding:0 18px 12px;flex:1">${M.vista === 'calle' ? vistaCalle(g) : vistaLocal(g)}</div>
+      <div style="display:flex;gap:8px;padding:0 18px 12px">${[['local', '🏭 Por establecimiento'], ['sector', '👷 Por sector']].map(([v, t]) => `<button type="button" data-vista="${v}" aria-pressed="${M.vista === v}" class="btn ${M.vista === v ? 'btn-primary' : 'btn-secondary'}" style="flex:1;font-size:13px;padding:11px 8px">${t}</button>`).join('')}</div>
+      <div data-lista style="overflow-y:auto;padding:0 18px 12px;flex:1">${M.vista === 'sector' ? vistaSector(g) : vistaLocal(g)}
+        <button type="button" data-nuevo class="btn btn-secondary btn-sm" style="margin-top:14px">+ Agregar un sector</button></div>
       <div style="display:flex;gap:10px;padding:14px 18px;border-top:1px solid var(--border)"><button type="button" class="btn btn-secondary" data-cerrar style="flex:1">Cancelar</button>
         <button type="button" class="btn btn-primary" data-listo style="flex:2" ${M.marcas.size ? '' : 'disabled'}>${M.marcas.size ? `Agregar (${M.marcas.size})` : 'Elegí al menos uno'}</button></div></div>`;
     caja.querySelector('[data-lista]').scrollTop = arriba;
@@ -97,11 +106,14 @@
         // En la constancia es una cosa o la otra: cada informe va a su responsable.
         if (!M.varios && b.dataset.vista !== M.vista) M.marcas.clear();
         M.vista = b.dataset.vista;
-      } else if (b.dataset.m !== undefined) {
-        const estaba = M.marcas.delete(b.dataset.m);
-        if (M.vista === 'calle' && !M.varios) M.marcas.clear();
-        if (!estaba) M.marcas.add(b.dataset.m);
-      }
+      } else if (b.dataset.m !== undefined) { if (!M.marcas.delete(b.dataset.m)) M.marcas.add(b.dataset.m); }
+      else if (b.dataset.sector !== undefined) {
+        const [id, ...t] = b.dataset.sector.split('|');
+        elegirSector(Number(id), t.join('|'));
+      } else if (b.dataset.donde !== undefined) {
+        const [id, , ...t] = b.dataset.donde.split('|');
+        M.marcas.delete(marcaDe(Number(id), t.join('|'))); M.marcas.add(b.dataset.donde);
+      } else if ('nuevo' in b.dataset) return sumarSector();
       else if (b.dataset.editar) return editar(Number(b.dataset.editar));
       else if ('cerrar' in b.dataset) return document.getElementById('menu-establecimientos').remove();
       else if ('listo' in b.dataset) {
@@ -113,6 +125,48 @@
       pintar();
     };
     pintar();
+  }
+
+  // Los que trabajan afuera arrancan en la vía pública, que es donde se los suele encontrar.
+  function elegirSector(id, sector) {
+    const ya = marcaDe(id, sector);
+    if (!M.varios) M.marcas.clear(); else M.marcas.delete(ya);
+    const i = _grupos.flatMap(g => g.items).find(x => x.id === id);
+    if (!ya) M.marcas.add(clave(id, i.afuera.includes(sector) ? 'calle' : 'local', sector));
+  }
+
+  // ── Agregar un sector que falta y de qué establecimiento depende (cualquier técnico) ──
+  // Sin señal queda en el dispositivo y el servidor lo aprende al recibir la constancia.
+  function sumarSector() {
+    const g = _grupos.find(x => x.clienteId === M.clienteId), caja = capa('sumar-sector', 910);
+    caja.innerHTML = `<div style="background:var(--bg2);border-radius:16px;padding:20px;width:100%;max-width:440px">
+      <div style="font-size:16px;font-weight:700;margin-bottom:14px">Agregar un sector</div>
+      <div class="form-group"><label for="ss-nombre">Sector</label><input type="text" id="ss-nombre" maxlength="80" placeholder="Ej: Automotores" style="width:100%;box-sizing:border-box"></div>
+      <div class="form-group"><label for="ss-base">Depende de</label><select id="ss-base" style="width:100%"><option value="">Elegí el establecimiento</option>${g.items.map(i => `<option value="${i.id}" ${i.id === M.abierto ? 'selected' : ''}>${esc(i.corto)}</option>`).join('')}</select></div>
+      <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin-bottom:18px"><input type="checkbox" id="ss-calle" style="width:auto;margin:0"> También trabaja en la vía pública</label>
+      <div style="display:flex;gap:10px"><button type="button" class="btn btn-secondary" data-cerrar style="flex:1">Cancelar</button><button type="button" class="btn btn-primary" data-guardar style="flex:2">Agregar</button></div></div>`;
+    caja.querySelector('#ss-nombre').focus();
+    caja.onclick = async e => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      if ('cerrar' in b.dataset) return caja.remove();
+      const nombre = L.limpiarSectores([caja.querySelector('#ss-nombre').value.replace(/[|,]/g, ' ')])[0], id = Number(caja.querySelector('#ss-base').value), calle = caja.querySelector('#ss-calle').checked;
+      if (!nombre) return toast('Escribí el nombre del sector', 'error');
+      if (!id) return toast('Elegí de qué establecimiento depende', 'error');
+      const repetido = g.items.find(i => i.sectores.some(s => L.sinAcentos(s) === L.sinAcentos(nombre)));
+      if (repetido) return toast('Ese sector ya está en ' + repetido.corto, 'info');
+      const d = _destinosCache.find(x => x.id === id);
+      d.sectores = [...(d.sectores || []), nombre];
+      if (calle) d.sectores_detalle = { ...(d.sectores_detalle || {}), via_publica: [...(d.sectores_detalle?.via_publica || []), nombre] };
+      caja.remove();
+      try { await ARStorage.set('cache_destinos', _destinosCache); } catch (x) { /* sin almacenamiento */ }
+      await cargar();
+      M.abierto = id;
+      if (M.vista === 'sector') elegirSector(id, nombre); else M.marcas.add(clave(id, 'local', nombre));
+      pintar();
+      try { await api('/constancias/sectores/' + id, { method: 'POST', body: JSON.stringify({ sectores: [nombre], via_publica: calle }) }); toast('Sector agregado ✓', 'success'); }
+      catch (x) { toast('Sector agregado en este dispositivo; se guarda para todos al enviar la constancia', 'info', 5000); }
+    };
   }
 
   // ── Sectores de un establecimiento (solo Dirección) ──

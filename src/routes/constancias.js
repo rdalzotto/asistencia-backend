@@ -56,18 +56,27 @@ db.query('ALTER TABLE public.destinos_externos ADD COLUMN IF NOT EXISTS logo_url
   .catch((e) => console.error('[CONST] no se pudo asegurar destinos_externos.logo_url:', e.message));
 
 // Suma a la empresa los sectores que todavía no tiene, para ofrecerlos en las próximas visitas.
-async function aprenderSectores(cx, destino, nuevos) {
+// calle: los nuevos trabajan en la vía pública. Lo que ya definió Dirección no se cambia.
+async function aprenderSectores(cx, destino, nuevos, calle = false) {
   const antes = Lugares.limpiarSectores(destino.sectores);
   const todos = Lugares.limpiarSectores([...antes, ...nuevos]);
-  if (todos.length > antes.length) await cx.query('UPDATE public.destinos_externos SET sectores = $1 WHERE id = $2', [JSON.stringify(todos), destino.id]);
+  if (todos.length > antes.length) {
+    const agregados = calle ? todos.slice(antes.length) : [];
+    destino.sectores = todos;
+    await cx.query('UPDATE public.destinos_externos SET sectores = $1 WHERE id = $2', [JSON.stringify(todos), destino.id]);
+    if (agregados.length) {
+      destino.sectores_detalle = { ...(destino.sectores_detalle || {}), via_publica: Lugares.limpiarSectores([...(destino.sectores_detalle?.via_publica || []), ...agregados]) };
+      await cx.query('UPDATE public.destinos_externos SET sectores_detalle = $1 WHERE id = $2', [JSON.stringify(destino.sectores_detalle), destino.id]);
+    }
+  }
   return todos;
 }
 router.post('/sectores/:destinoId', auth, async (req, res) => {
   if (!/^\d{1,9}$/.test(req.params.destinoId)) return res.status(400).json({ error: 'Empresa inválida' });
   try {
-    const { rows: [d] } = await db.query('SELECT id, sectores FROM public.destinos_externos WHERE id = $1 AND empleador_id = $2', [req.params.destinoId, req.user.empleadorId]);
+    const { rows: [d] } = await db.query('SELECT id, sectores, sectores_detalle FROM public.destinos_externos WHERE id = $1 AND empleador_id = $2', [req.params.destinoId, req.user.empleadorId]);
     if (!d) return res.status(404).json({ error: 'Empresa no encontrada' });
-    res.json({ sectores: await aprenderSectores(db, d, Lugares.limpiarSectores(req.body?.sectores)) });
+    res.json({ sectores: await aprenderSectores(db, d, Lugares.limpiarSectores(req.body?.sectores), req.body?.via_publica === true) });
   } catch (err) {
     console.error('[CONST] sectores:', err.message);
     res.status(500).json({ error: 'No se pudo guardar el sector' });
@@ -647,8 +656,8 @@ router.post('/:id/guardar-completo', auth, async (req, res) => {
         await cx.query(`UPDATE public.constancias SET lugares=$1 WHERE id=$2 AND empleador_id=$3`, [JSON.stringify(lugares), req.params.id, req.user.empleadorId]);
         // Los que se eligieron del menú enseñan a su establecimiento; el resto, a la empresa.
         for (const id of new Set(lugares.map((l) => l.destino_id).filter(Boolean))) {
-          const { rows: [d] } = await cx.query('SELECT id, sectores FROM public.destinos_externos WHERE id = $1 AND empleador_id = $2', [id, req.user.empleadorId]);
-          if (d) await aprenderSectores(cx, d, lugares.filter((l) => l.destino_id === id && l.tipo === 'establecimiento').flatMap((l) => l.sectores));
+          const { rows: [d] } = await cx.query('SELECT id, sectores, sectores_detalle FROM public.destinos_externos WHERE id = $1 AND empleador_id = $2', [id, req.user.empleadorId]);
+          if (d) for (const tipo of ['via_publica', 'establecimiento']) await aprenderSectores(cx, d, lugares.filter((l) => l.destino_id === id && l.tipo === tipo).flatMap((l) => l.sectores), tipo === 'via_publica');
         }
         const sectores = lugares.filter((l) => !l.destino_id).flatMap((l) => l.sectores);
         const nombre = String(datos.establecimiento_sector || '').split(' — ')[0].trim();

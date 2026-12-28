@@ -88,3 +88,16 @@ test('sectores: solo Dirección los edita y se valida lo recibido', async () => 
   assert.equal((await pedir('PUT', '/sectores/12', 1, b)).code, 404);
   assert.ok(consultas.some((q) => q.includes('SET sectores = $1, sectores_detalle = $2 WHERE id = $3 AND empleador_id = $4')));
 });
+
+test('sectores: un técnico puede agregar uno y queda marcado si trabaja en la vía pública', async () => {
+  const original = dbFalsa.query, guardado = [];
+  dbFalsa.query = async (sql, p) => sql.startsWith('SELECT id, sectores') ? { rows: [{ id: 12, sectores: ['Redes'], sectores_detalle: { sin_personal: false, via_publica: ['Redes'] } }] }
+    : sql.startsWith('UPDATE public.destinos_externos') ? (guardado.push(JSON.parse(p[0])), { rows: [] }) : original(sql, p);
+  try {
+    assert.deepEqual((await pedir('POST', '/sectores/12', 2, { sectores: ['Automotores'] })).body.sectores, ['Redes', 'Automotores']);
+    assert.deepEqual(guardado, [['Redes', 'Automotores']]);
+    guardado.length = 0;
+    await pedir('POST', '/sectores/12', 2, { sectores: ['Poda', 'redes'], via_publica: true });
+    assert.deepEqual(guardado, [['Redes', 'Poda'], { sin_personal: false, via_publica: ['Redes', 'Poda'] }]);
+  } finally { dbFalsa.query = original; }
+});
