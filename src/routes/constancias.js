@@ -30,6 +30,8 @@ for (const sql of [
   'ALTER TABLE public.constancias ADD COLUMN IF NOT EXISTS lugares JSONB',
   'ALTER TABLE public.constancias ADD COLUMN IF NOT EXISTS origen_ref TEXT',
   'ALTER TABLE public.destinos_externos ADD COLUMN IF NOT EXISTS sectores JSONB',
+  // Vehículos del cliente, por número interno (28/12/2026).
+  'ALTER TABLE public.destinos_externos ADD COLUMN IF NOT EXISTS moviles JSONB',
   // { via_publica: [sectores con base acá que trabajan afuera], sin_personal,
   //   responsables: { sector: id del contacto en el Sistema de Gestión } } (28/12/2026).
   'ALTER TABLE public.destinos_externos ADD COLUMN IF NOT EXISTS sectores_detalle JSONB',
@@ -658,6 +660,12 @@ router.post('/:id/guardar-completo', auth, async (req, res) => {
         for (const id of new Set(lugares.map((l) => l.destino_id).filter(Boolean))) {
           const { rows: [d] } = await cx.query('SELECT id, sectores, sectores_detalle FROM public.destinos_externos WHERE id = $1 AND empleador_id = $2', [id, req.user.empleadorId]);
           if (d) for (const tipo of ['via_publica', 'establecimiento']) await aprenderSectores(cx, d, lugares.filter((l) => l.destino_id === id && l.tipo === tipo).flatMap((l) => l.sectores), tipo === 'via_publica');
+        }
+        // Los móviles quedan en su establecimiento para elegirlos la próxima vez.
+        const moviles = lugares.flatMap((l) => l.moviles || []);
+        for (const id of new Set(moviles.map((m) => m.destino_id).filter(Boolean))) {
+          const { rows: [d] } = await cx.query('SELECT id, moviles FROM public.destinos_externos WHERE id = $1 AND empleador_id = $2', [id, req.user.empleadorId]);
+          if (d) await cx.query('UPDATE public.destinos_externos SET moviles = $1 WHERE id = $2', [JSON.stringify(Lugares.sumarMoviles(d.moviles, moviles.filter((m) => m.destino_id === id))), d.id]);
         }
         const sectores = lugares.filter((l) => !l.destino_id).flatMap((l) => l.sectores);
         const nombre = String(datos.establecimiento_sector || '').split(' — ')[0].trim();

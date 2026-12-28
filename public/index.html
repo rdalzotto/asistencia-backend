@@ -19,6 +19,7 @@
 <script src="js/riesgo5x5.js"></script>
 <script src="js/lugares.js"></script>
 <script src="js/establecimientos.js"></script>
+<script src="js/moviles.js"></script>
 <script src="js/planillas.js"></script>
 <script src="js/viajes.js"></script>
 <style>
@@ -8100,6 +8101,7 @@ function _planillasOpts() {
     destinoId: CONST_STATE.destinoId || null,
     establecimiento: CONST_STATE.datos.establecimiento_sector || '',
     lugares: Lugares.etiquetas(CONST_STATE.datos.lugares),
+    moviles: Lugares.movilesConLugar(CONST_STATE.datos.lugares),
     nueva: !!CONST_STATE.nueva,
   };
 }

@@ -429,6 +429,15 @@ textarea.pl-in{min-height:64px;resize:vertical}
     return inst;
   }
 
+  // Instalaciones ya relevadas de un tema. El de vehículos se hace uno por móvil: si en la
+  // constancia hay móviles cargados, se ofrecen esos (con sus datos anteriores, si hay).
+  const esDeMoviles = c => /^m[oó]vil/i.test((P.mod[c]?.campos_instancia || []).find(x => x.clave === 'nombre')?.etiqueta || '');
+  function conocidasDelModulo(c) {
+    const previas = (P.ctx.instancias_conocidas || []).filter(k => k.modulo_codigo === c), ms = P.o.moviles || [];
+    if (!ms.length || !esDeMoviles(c)) return previas;
+    return ms.map(m => ({ modulo_codigo: c, etiqueta: m.etiqueta, lugar: m.lugar, datos: { ...(previas.find(k => (k.etiqueta || '').toLowerCase() === m.etiqueta.toLowerCase())?.datos || {}), nombre: m.etiqueta } }));
+  }
+
   // Agrega los módulos de una plantilla. Los repetibles se precargan con las
   // instalaciones ya relevadas en visitas anteriores (con sus datos).
   function aplicarPlantilla(pl) {
@@ -437,7 +446,7 @@ textarea.pl-in{min-height:64px;resize:vertical}
       if (!m) continue;
       if (P.doc.instancias.some(i => i.modulo_codigo === c && mismoLugar(i))) continue;
       if (m.repetible) {
-        const conocidas = (P.ctx.instancias_conocidas || []).filter(k => k.modulo_codigo === c);
+        const conocidas = conocidasDelModulo(c).filter(k => !varios() || !k.lugar || k.lugar === lugarActual().texto);
         if (conocidas.length) conocidas.forEach(k => agregarInstancia(c, k.etiqueta, k.datos));
         else agregarInstancia(c, '', {});
       } else agregarInstancia(c);
@@ -567,7 +576,7 @@ textarea.pl-in{min-height:64px;resize:vertical}
   function vAgregar() {
     const vacio = !P.doc.instancias.length;
     const presentes = new Set(P.doc.instancias.map(i => i.modulo_codigo + '|' + (i.etiqueta || '').toLowerCase()));
-    const conocidasDe = c => (P.ctx.instancias_conocidas || []).filter(k => k.modulo_codigo === c && !presentes.has(c + '|' + (k.etiqueta || '').toLowerCase()));
+    const conocidasDe = c => conocidasDelModulo(c).filter(k => !presentes.has(c + '|' + (k.etiqueta || '').toLowerCase()));
     let h = cabecera(vacio ? '¿Qué vas a chequear?' : 'Agregar otro chequeo', nombreEst(), vacio ? 'cerrar' : 'inicio') + '<div class="pl-body">';
 
     // Tema repetible con instalaciones ya conocidas: elegir cuál (o una nueva).
@@ -1037,7 +1046,7 @@ textarea.pl-in{min-height:64px;resize:vertical}
     if (a === 'elegir-volver') { P.eligiendo = null; return pintar(); }
     if (a === 'add-mod' || a === 'add-nueva') {
       const presentes = new Set(P.doc.instancias.map(i => i.modulo_codigo + '|' + (i.etiqueta || '').toLowerCase()));
-      const hayConocidas = (P.ctx.instancias_conocidas || []).some(k => k.modulo_codigo === v && !presentes.has(v + '|' + (k.etiqueta || '').toLowerCase()));
+      const hayConocidas = P.mod[v] && conocidasDelModulo(v).some(k => !presentes.has(v + '|' + (k.etiqueta || '').toLowerCase()));
       if (a === 'add-mod' && P.mod[v]?.repetible && hayConocidas) { P.eligiendo = v; return pintar(); }
       P.eligiendo = null;
       const inst = agregarInstancia(v);

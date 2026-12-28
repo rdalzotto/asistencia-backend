@@ -63,3 +63,19 @@ test('responsable: cada sector propone el suyo, y avisa si falta', () => {
     [{ sector: 'Redes', nombre: 'Jefe', emails: ['a@x.com', 'b@x.com'] }, { sector: 'Obras', nombre: '', emails: [] }]);
   assert.deepStrictEqual(L.responsablesDe(g, [{ tipo: 'via_publica', sectores: ['Redes'] }]), []);
 });
+
+test('móviles: varios sectores en un frente, catálogo por número y planilla por móvil', () => {
+  const g = L.agrupar([{ ...DEST[0], sectores_detalle: { via_publica: ['Redes', 'Obras'], responsables: { obras: 'k1' } } }, { ...DEST[1], sectores: ['FO'], sectores_detalle: { responsables: { fo: 'k2' } } }],
+    [{ ...CRM[0], contactos: [{ id: 'k1', nombre: 'A', email: 'a@x.com' }, { id: 'k2', nombre: 'B', email: 'b@x.com' }] }, CRM[1]]);
+  const ls = L.limpiar([{ tipo: 'via_publica', nombre: 'Esquina', destino_id: 1, sectores: ['Obras', 'FO'], moviles: [{ numero: ' 24 ', tipo: 'Camión grúa', equipos: ['Hidrogrúa', 'hidrogrúa'], sector: 'Obras', destino_id: 1 }, { numero: '24' }, { numero: 'Partner 3', sector: 'FO', destino_id: 2 }, { tipo: 'x' }] },
+    { tipo: 'establecimiento', nombre: 'P', moviles: [{ numero: '1' }] }]);
+  assert.deepStrictEqual(ls[0].moviles.map(m => m.numero), ['24', 'Partner 3']);
+  assert.deepStrictEqual(ls[0].moviles[0].equipos, ['Hidrogrúa']);
+  assert.strictEqual(ls[1].moviles, undefined);
+  assert.deepStrictEqual(L.movilesConLugar(ls), [{ etiqueta: 'Móvil 24', lugar: 'Obras · Esquina' }, { etiqueta: 'Partner 3', lugar: 'FO · Esquina' }]);
+  assert.deepStrictEqual(L.responsablesDe(g, ls).map(r => r.nombre), ['A', 'B'], 'cada sector con el responsable de su establecimiento');
+  assert.match(L.htmlInforme(ls), /Móvil 24 \(Obras\): Camión grúa, Hidrogrúa/);
+  const c = L.sumarMoviles(L.sumarMoviles([], [{ numero: '24', tipo: 'Camión' }], '2026-01-01'), [{ numero: '24', tipo: 'Camión grúa' }, { numero: '7' }], '2026-02-01');
+  assert.deepStrictEqual(c.map(m => [m.numero, m.tipo]), [['24', 'Camión grúa'], ['7', '']]);
+  assert.deepStrictEqual(L.movilesDe([{ moviles: [{ numero: '9', tipo: 'viejo', visto: '2026-01-01' }] }, { moviles: [{ numero: '9', tipo: 'nuevo', visto: '2026-03-01' }] }]).map(m => m.tipo), ['nuevo']);
+});

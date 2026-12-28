@@ -26,11 +26,40 @@
     }
     return out;
   }
+  // ── Móviles: { numero, tipo, equipos: [], sector, destino_id } (28/12/2026) ──
+  const TIPOS_MOVIL = ['Camioneta cabina simple', 'Camioneta cabina doble', 'Utilitario', 'Camión', 'Camión grúa', 'Otro'];
+  const EQUIPOS_MOVIL = ['Escalera simple con extensible', 'Escalera doble con extensible', 'Hidrogrúa', 'Barquilla', 'Guindola'];
+  function limpiarMoviles(lista, max = 20) {
+    const vistos = new Set(), out = [];
+    for (const m of Array.isArray(lista) ? lista : []) {
+      const numero = txt(m?.numero, 30), k = numero.toLowerCase(), id = Number(m?.destino_id);
+      if (!numero || vistos.has(k)) continue;
+      vistos.add(k);
+      out.push({ numero, tipo: txt(m.tipo, 60), equipos: limpiarSectores(m.equipos, 10), sector: txt(m.sector, 80),
+        ...(Number.isInteger(id) && id > 0 ? { destino_id: id } : {}), ...(m.visto ? { visto: txt(m.visto, 30) } : {}) });
+      if (out.length >= max) break;
+    }
+    return out;
+  }
+  const nombreMovil = m => /^\d/.test(m.numero) ? 'Móvil ' + m.numero : m.numero;
+  // Lista de móviles de un destino: el último dato cargado reemplaza al anterior.
+  function sumarMoviles(actuales, nuevos, cuando) {
+    const visto = cuando || new Date().toISOString();
+    return limpiarMoviles([...limpiarMoviles(nuevos, 200).map(m => ({ ...m, visto })), ...limpiarMoviles(actuales, 500)], 500);
+  }
+  // Todos los del cliente; si un número está en dos establecimientos, vale el último.
+  const movilesDe = destinos => limpiarMoviles((destinos || []).flatMap(d => limpiarMoviles(d.moviles, 500)).sort((a, b) => String(b.visto || '').localeCompare(String(a.visto || ''))), 500);
+  // Para la planilla de vehículos: cada móvil con el renglón de lugar que le toca.
+  function movilesConLugar(lugares) {
+    return limpiar(lugares).flatMap(l => (l.moviles || []).map(m => ({ etiqueta: nombreMovil(m), lugar: [m.sector || l.sectores[0], nombreDe(l)].filter(Boolean).join(' · ') })));
+  }
+
   function limpiar(lugares) {
     return (Array.isArray(lugares) ? lugares : []).filter(l => l && TITULO[l.tipo]).slice(0, 30).map(l => {
       const lat = num(l.lat, 90), lng = num(l.lng, 180), ok = lat !== null && lng !== null;
       const destino = Number(l.destino_id), propio = Number.isInteger(destino) && destino > 0 ? { destino_id: destino, ...(l.base ? { base: txt(l.base, 200) } : {}) } : {};
-      return { ...propio, tipo: l.tipo, nombre: txt(l.nombre, 200), sectores: limpiarSectores(l.sectores, 30),
+      const moviles = l.tipo === 'via_publica' ? limpiarMoviles(l.moviles) : [];
+      return { ...propio, ...(moviles.length ? { moviles } : {}), tipo: l.tipo, nombre: txt(l.nombre, 200), sectores: limpiarSectores(l.sectores, 30),
         lat: ok ? lat : null, lng: ok ? lng : null, precision: ok ? num(l.precision, 1e6) : null, hora: ok && l.hora ? txt(l.hora, 40) : null };
     });
   }
@@ -61,7 +90,7 @@
     return `<div style="font-size:11px;font-weight:700;color:#555;text-transform:uppercase;margin:6px 0 4px">Sectores y lugares visitados</div>
       <table><tr><th style="width:28%">Lugar</th><th>Sector</th><th style="width:28%">Ubicación GPS</th><th style="width:17%">Fecha y hora</th></tr>
       ${ls.map(l => `<tr><td style="font-weight:600">${esc(nombreDe(l) || '—')}</td><td>${esc(l.sectores.join(', ') || '—')}${l.base ? `<div style="font-size:10px;color:#666">Base: ${esc(l.base)}</div>` : ''}</td>
-        <td style="font-size:10.5px">${l.lat !== null ? `<a href="${esc(mapa(l))}" style="color:#1a6aaa">${l.lat.toFixed(6)}, ${l.lng.toFixed(6)}</a>${l.precision ? ` (±${Math.round(l.precision)} m)` : ''}` : '—'}</td><td style="font-size:10.5px">${esc(horaDe(l) || '—')}</td></tr>`).join('')}</table>`;
+        <td style="font-size:10.5px">${l.lat !== null ? `<a href="${esc(mapa(l))}" style="color:#1a6aaa">${l.lat.toFixed(6)}, ${l.lng.toFixed(6)}</a>${l.precision ? ` (±${Math.round(l.precision)} m)` : ''}` : '—'}</td><td style="font-size:10.5px">${esc(horaDe(l) || '—')}</td></tr>${l.moviles ? `<tr><td colspan="4" style="font-size:11px"><b>Móviles:</b> ${l.moviles.map(m => esc(nombreMovil(m) + (m.sector ? ' (' + m.sector + ')' : '') + ([m.tipo, ...m.equipos].some(Boolean) ? ': ' + [m.tipo, ...m.equipos].filter(Boolean).join(', ') : ''))).join(' · ')}</td></tr>` : ''}`).join('')}</table>`;
   }
 
   // ── Menú de establecimientos de un cliente (28/12/2026) ──
@@ -90,8 +119,10 @@
     for (const l of limpiar(lugares)) {
       const g = l.destino_id && (grupos || []).find(x => x.items.some(i => i.id === l.destino_id));
       if (!g) continue;
-      const i = g.items.find(x => x.id === l.destino_id);
+      const suyo = g.items.find(x => x.id === l.destino_id);
       for (const s of l.sectores) {
+        // En un mismo frente puede haber sectores que dependen de otro establecimiento.
+        const i = suyo.sectores.includes(s) ? suyo : g.items.find(x => x.sectores.includes(s)) || suyo;
         const k = i.id + '|' + s.toLowerCase();
         if (vistos.has(k)) continue;
         vistos.add(k);
@@ -147,7 +178,7 @@
     return out.slice(0, 30);
   }
 
-  const publico = { responsablesDe, sinAcentos, agrupar, desdeMarcas, unir, aDestinos, desdeVisita, VIA_PUBLICA, esViaPublica, limpiar, limpiarSectores, etiquetas, resumen, horaDe, htmlInforme };
+  const publico = { TIPOS_MOVIL, EQUIPOS_MOVIL, limpiarMoviles, nombreMovil, sumarMoviles, movilesDe, movilesConLugar, responsablesDe, sinAcentos, agrupar, desdeMarcas, unir, aDestinos, desdeVisita, VIA_PUBLICA, esViaPublica, limpiar, limpiarSectores, etiquetas, resumen, horaDe, htmlInforme };
   if (typeof module !== 'undefined' && module.exports) { module.exports = publico; return; }
 
   // ── Pantalla (paso 1 de la constancia). Usa CONST_STATE, api y toast de index.html ──
@@ -189,7 +220,7 @@
             return `<button type="button" data-s="${esc(s)}" onclick="Lugares.sector(${i},this.dataset.s)" style="border-radius:20px;padding:6px 12px;font-size:13px;cursor:pointer;border:1px solid ${on ? 'var(--accent)' : 'var(--border)'};background:${on ? 'rgba(0,212,255,.25)' : 'transparent'};color:${on ? 'var(--accent)' : 'var(--text2)'}">${on ? '✓ ' : ''}${esc(s)}</button>`; }).join('')}</div>
           <div style="display:flex;gap:8px;margin-bottom:8px"><input type="text" id="ci-sector-nuevo-${i}" onchange="Lugares.sectorNuevo(${i},true)" placeholder="Otro sector (varios: separalos con coma)" style="flex:1;min-width:0"><button type="button" class="btn btn-secondary btn-sm" onclick="Lugares.sectorNuevo(${i})">Agregar</button></div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-secondary btn-sm" onclick="Lugares.gps(${i})">📍 ${l.lat != null ? 'Actualizar ubicación' : 'Tomar ubicación'}</button>
-            <span id="ci-lugar-gps-${i}" style="font-size:12px;color:${l.lat != null ? 'var(--green)' : 'var(--text3)'}">${l.lat != null ? textoGps(l) : via ? 'Falta la ubicación' : 'Opcional'}</span></div></div>`;
+            <span id="ci-lugar-gps-${i}" style="font-size:12px;color:${l.lat != null ? 'var(--green)' : 'var(--text3)'}">${l.lat != null ? textoGps(l) : via ? 'Falta la ubicación' : 'Opcional'}</span></div>${Moviles.html(l, i)}</div>`;
       }).join('')}
       <div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn btn-secondary btn-sm" onclick="Lugares.agregar('via_publica')">+ 🛣 Vía pública u otro lugar</button>
       <button type="button" class="btn btn-secondary btn-sm" onclick="Lugares.agregar('establecimiento')">+ 🏭 Establecimiento</button></div></div>`;
@@ -210,7 +241,6 @@
     const l = lista()[i]; if (!l) return;
     const k = (l.sectores || []).findIndex(x => x.toLowerCase() === s.toLowerCase());
     if (k >= 0) l.sectores.splice(k, 1);
-    else if (l.tipo === 'via_publica' && grupo()) l.sectores = [s]; // en la calle, un sector por frente
     else (l.sectores = l.sectores || []).push(s);
     // La base es la del primer sector elegido.
     if (l.tipo === 'via_publica' && l.sectores.length) {
