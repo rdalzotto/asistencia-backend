@@ -72,14 +72,16 @@ function leerChecklist(items) {
     }
     const r = RESULTADOS[clave(i.s)], pct = i.s.match(/^(\d{1,3})\s*%$/);
     if (!punto || Math.abs(punto.y - i.y) > 14 || punto.pag !== i.pag) continue;
-    if (pct || (r === 'NA' && punto.t > 9.05)) { temas.push({ tema: punto.texto, declarado: pct ? Number(pct[1]) : null, puntos: [] }); punto = null; }
+    if (pct || (r === 'NA' && punto.t > 9.05)) { temas.push({ tema: punto.texto, declarado: pct ? Number(pct[1]) : null, puntos: [], vacios: [] }); punto = null; }
+    // Punto que quedó sin contestar («—»): no se cuenta, pero se avisa.
+    else if (tema && /^[—–-]$/.test(i.s)) { const p = { texto: punto.texto }; tema.vacios.push(p); punto.destino = p; }
     else if (r && tema) { const p = { texto: punto.texto, resultado: r }; tema.puntos.push(p); punto.destino = p; }
   }
-  for (const t of temas) for (const p of t.puntos) {
+  for (const t of temas) for (const p of [...t.puntos, ...t.vacios]) {
     p.critico = /\[cr[ií]tico\]/i.test(p.texto);
     p.texto = limpio(p.texto.replace(/\[cr[ií]tico\]/i, ''));
   }
-  return temas.filter((t) => t.puntos.length);
+  return temas.filter((t) => t.puntos.length || t.vacios.length);
 }
 
 function leerDesvios(items) {
@@ -118,6 +120,9 @@ function cumplimiento(puntos) {
   return { cumple: c, no_cumple: nc, na: puntos.length - c - nc, pct: c + nc ? Math.round((c / (c + nc)) * 100) : null };
 }
 
+// «67 NXR 607» es el móvil 67 con su patente: vale el número interno.
+const soloInterno = (m) => m.match(/^(\d{1,4})[\s-]+(?:[a-z]{3}\s?\d{3}|[a-z]{2}\s?\d{3}\s?[a-z]{2})$/i)?.[1] || m;
+
 function interpretar({ items, paginas }) {
   const avisos = [];
   const esperado = items.some((i) => clave(i.s) === 'informe de visita de higiene y seguridad');
@@ -129,21 +134,22 @@ function interpretar({ items, paginas }) {
   const f = (c.fecha_hora || '').match(/(\d{2})\/(\d{2})\/(\d{4})(?:\D+(\d{1,2}):(\d{2}))?/);
   const g = (c.ubicacion || '').match(/(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/);
   const tipo = items.find((i) => i.pag === 1 && /^\d\)\s/.test(i.s));
-  const puntos = temas.flatMap((t) => t.puntos);
+  const vacios = temas.flatMap((t) => t.vacios), puntos = temas.flatMap((t) => t.puntos);
   const doc = {
     leido: true, paginas,
     tipo: tipo ? limpio(tipo.s.replace(/^\d\)\s*/, ''), 120) : '',
     comitente: c.comitente || '', contratista: c.contratista || '', ot: c.ot || '', direccion: c.direccion || '',
     fecha: f ? `${f[3]}-${f[2]}-${f[1]}` : '', hora: f && f[4] ? f[4].padStart(2, '0') + ':' + f[5] : '',
     responsable: c.responsable || '', operarios: /^\d{1,3}$/.test(c.operarios || '') ? Number(c.operarios) : null,
-    moviles: limpio(c.moviles || '').split(/\s*[/,;]\s*/).map((x) => x.trim()).filter(Boolean), auditor: c.auditor || '',
+    moviles: limpio(c.moviles || '').split(/\s*[/,;]\s*/).map((x) => soloInterno(x.trim())).filter(Boolean), auditor: c.auditor || '',
     lat: g ? Number(g[1]) : null, lng: g ? Number(g[2]) : null,
-    temas: temas.map((t) => ({ ...t, ...cumplimiento(t.puntos) })), total: cumplimiento(puntos), desvios, firmas: leerFirmas(s.firmas || []),
+    temas: temas.map(({ vacios: _, ...t }) => ({ ...t, ...cumplimiento(t.puntos) })), total: cumplimiento(puntos), sin_responder: vacios, desvios, firmas: leerFirmas(s.firmas || []),
   };
   // El responsable suele quedar vacío arriba, pero firma abajo.
   if (!doc.responsable) doc.responsable = doc.firmas.find((x) => /responsable/i.test(x.cargo))?.nombre || '';
   if (!doc.fecha) avisos.push('No pude leer la fecha.');
   if (!doc.tipo) avisos.push('No pude leer el tipo de trabajo.');
+  if (vacios.length) avisos.push(`Sin responder: ${vacios.map((p) => `«${p.texto}»${p.critico ? ' (crítico)' : ''}`).join(', ')}. No se cuenta en el cumplimiento.`);
   if (!g) avisos.push('El informe no trae ubicación GPS.');
   // Control propio: el porcentaje de cada tema tiene que dar igual al que imprimió la app.
   for (const t of doc.temas) if (t.declarado !== t.pct) avisos.push(`«${t.tema}»: el informe dice ${t.declarado ?? 'N/A'}${t.declarado === null ? '' : ' %'} y sus puntos dan ${t.pct ?? 'N/A'}${t.pct === null ? '' : ' %'}. Revisalo en el PDF.`);
