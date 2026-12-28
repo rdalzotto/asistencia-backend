@@ -8,6 +8,7 @@
 <meta name="theme-color" content="#2D6A2D">
 <link rel="manifest" href="/manifest.json">
 <script src="js/ar-storage.js"></script>
+<script src="js/lugares.js"></script>
 <title>EXIT S.A. — Relevamiento de Extintores</title>
 <style>
   :root {
@@ -312,6 +313,10 @@
             <option value="">— Seleccioná un cliente —</option>
           </select>
         </div>
+        <div class="field" id="campo-establecimiento" style="display:none;">
+          <label>Establecimiento</label>
+          <select id="f_est_sel" onchange="elegirDestino(this.value)"></select>
+        </div>
         <div id="nuevo-cliente-form" style="display:none;background:rgba(255,255,255,0.06);border-radius:8px;padding:12px;margin-bottom:10px;border:1px dashed #4a8c3f;">
           <div style="font-size:12px;font-weight:700;color:var(--green-mid);margin-bottom:10px;">➕ Nuevo cliente (se guardará en la base de datos)</div>
           <div class="field"><label>Nombre *</label><input type="text" id="nuevo_nombre" placeholder="Ej: Municipalidad de Concordia"></div>
@@ -330,6 +335,7 @@
           <div class="field"><label>Sector / Área</label><input type="text" id="f_sector" placeholder="Ej: Administración"></div>
           <div class="field"><label>Piso / Planta</label><input type="text" id="f_planta" placeholder="Ej: PB"></div>
         </div>
+        <div id="chips-sector" style="display:none;flex-wrap:wrap;gap:8px;margin:-4px 0 12px;"></div>
         <div class="field"><label>Dirección</label><input type="text" id="f_direccion" placeholder="Calle y número"></div>
         <div class="field"><label>Logo empresa auditada</label>
           <div style="display:flex;align-items:center;gap:12px;">
@@ -997,6 +1003,7 @@ let APP = {
   auditorias: [],        // loaded from API
   currentAudit: null,
   destinos: [],          // loaded from API
+  grupos: [],            // clientes con varios establecimientos (Sistema de Gestión)
   colegas: [],           // for sharing
   currentShareId: null,
   selectedColegaId: null,
@@ -1056,14 +1063,16 @@ async function init() {
       try { const d = await apiExt(url); await ARStorage.set(clave, d); return d; }
       catch { return (await ARStorage.get(clave)) || []; }
     };
-    const [destinos, auditorias, colegas] = await Promise.all([
+    const [destinos, auditorias, colegas, crm] = await Promise.all([
       conCopia('/api/config/destinos', 'cache_destinos'),
       conCopia('/api/extintores/auditorias', 'ext_cache_auditorias'),
       AUTH.empleadoId ? conCopia('/api/extintores/colegas', 'ext_cache_colegas') : Promise.resolve([]),
+      conCopia('/api/crm/establecimientos', 'crm_establecimientos'), // la misma copia que usan las constancias
     ]);
     APP.destinos   = destinos;
     APP.auditorias = auditorias;
     APP.colegas    = colegas;
+    APP.grupos     = Lugares.agrupar(destinos, crm.establecimientos);
   } catch(e) { console.error('Data load error:', e); }
 
   // Restore offline drafts
@@ -1191,7 +1200,10 @@ function renderDestinosSelect() {
   const sel = document.getElementById('f_empresa_sel');
   if (!sel) return;
   sel.innerHTML = '<option value="">— Seleccioná un cliente —</option>';
-  APP.destinos.forEach(d => {
+  // Un cliente con varios establecimientos va una sola vez; el lugar se elige abajo.
+  const enGrupo = new Set(APP.grupos.flatMap(g => g.items.map(i => i.id)));
+  [...APP.grupos.map(g => ({ id: 'g:' + g.clienteId, nombre: g.nombre })), ...APP.destinos.filter(d => !enGrupo.has(d.id))]
+    .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es')).forEach(d => {
     const opt = document.createElement('option');
     opt.value = d.id;
     opt.textContent = d.nombre + (d.localidad ? ' — ' + d.localidad : '');
@@ -1203,7 +1215,56 @@ function renderDestinosSelect() {
   sel.appendChild(newOpt);
 
   // Restore if audit already selected a destino
-  if (APP.currentAudit?.destino_id) sel.value = APP.currentAudit.destino_id;
+  mostrarDestino(APP.currentAudit?.destino_id);
+}
+
+// ── ESTABLECIMIENTO, SECTOR Y LOGO (28/12/2026, igual que en las constancias) ──
+const grupoDeDestino = id => APP.grupos.find(g => g.items.some(i => i.id === Number(id)));
+function llenarEstablecimientos(g, id) {
+  const sel = document.getElementById('f_est_sel');
+  document.getElementById('campo-establecimiento').style.display = g ? 'block' : 'none';
+  sel.replaceChildren(...(g ? [new Option('— Elegí el establecimiento —', ''), ...g.items.map(i => new Option(i.corto + (i.domicilio ? ' — ' + i.domicilio : ''), i.id))] : []));
+  sel.value = g && id ? id : '';
+}
+// Deja los dos desplegables como corresponde al destino guardado en el relevamiento.
+function mostrarDestino(id) {
+  const g = id && grupoDeDestino(id);
+  document.getElementById('f_empresa_sel').value = g ? 'g:' + g.clienteId : id || '';
+  llenarEstablecimientos(g, id);
+  pintarSectores();
+}
+function elegirDestino(val) {
+  const a = APP.currentAudit;
+  if (!a) return;
+  a.destino_id = val ? parseInt(val) : null;
+  const dest = APP.destinos.find(d => d.id == val), g = dest ? grupoDeDestino(dest.id) : APP.grupos.find(x => 'g:' + x.clienteId === document.getElementById('f_empresa_sel').value);
+  const item = g && dest && g.items.find(i => i.id === dest.id);
+  a.empresa = g ? g.nombre + (item ? ' — ' + item.corto : '') : dest?.nombre || '';
+  a.direccion = dest?.domicilio || '';
+  a.sector = '';
+  // El logo cargado del cliente se pone solo; el que cargó el técnico no se toca.
+  const logo = String(dest?.logo_url || '').startsWith('data:image') ? dest.logo_url : null;
+  if (!a.logoAuditada || a.logoAutomatico) {
+    a.logoAuditada = logo; a.logoAutomatico = !!logo;
+    if (logo) restoreLogoAuditada(); else ocultarLogoAuditada();
+  }
+  ['empresa','direccion','sector'].forEach(k => { const e = document.getElementById('f_' + k); if (e) e.value = a[k]; }); // si no, saveAuditData lo borraba
+  pintarSectores();
+  saveToStorage();
+}
+// Sectores del establecimiento y sus móviles, para tocar en vez de escribir.
+function pintarSectores() {
+  const caja = document.getElementById('chips-sector'), d = APP.destinos.find(x => x.id == APP.currentAudit?.destino_id);
+  const lista = d ? [...Lugares.limpiarSectores(d.sectores), ...Lugares.limpiarMoviles(d.moviles, 500).map(Lugares.nombreMovil)] : [];
+  const actual = document.getElementById('f_sector').value.trim().toLowerCase();
+  caja.style.display = lista.length ? 'flex' : 'none';
+  caja.replaceChildren(...lista.map(s => {
+    const b = document.createElement('button'), on = s.toLowerCase() === actual;
+    b.type = 'button'; b.className = 'btn btn-sm ' + (on ? 'btn-primary' : 'btn-secondary'); b.style.cssText = 'width:auto;margin:0;';
+    b.textContent = (on ? '✓ ' : '') + s; b.setAttribute('aria-pressed', on);
+    b.onclick = () => { document.getElementById('f_sector').value = on ? '' : s; saveAuditData(); pintarSectores(); };
+    return b;
+  }));
 }
 
 function onEmpresaSelect(val) {
@@ -1212,17 +1273,9 @@ function onEmpresaSelect(val) {
     form.style.display = 'block';
   } else {
     form.style.display = 'none';
-    if (APP.currentAudit) {
-      APP.currentAudit.destino_id = val ? parseInt(val) : null;
-      const dest = APP.destinos.find(d => d.id == val);
-      if (dest) {
-        APP.currentAudit.empresa   = dest.nombre;
-        const fe = document.getElementById('f_empresa'); if (fe) fe.value = dest.nombre; // si no, saveAuditData lo borraba
-        APP.currentAudit.direccion = dest.domicilio || '';
-        const dir = document.getElementById('f_direccion'); if (dir) dir.value = dest.domicilio || '';
-      }
-      saveToStorage();
-    }
+    const g = APP.grupos.find(x => 'g:' + x.clienteId === val);
+    llenarEstablecimientos(g, g?.items.length === 1 ? g.items[0].id : '');
+    elegirDestino(g ? document.getElementById('f_est_sel').value : val);
   }
 }
 
@@ -1257,7 +1310,7 @@ async function guardarNuevoCliente() {
 
 function cancelarNuevoCliente() {
   document.getElementById('nuevo-cliente-form').style.display = 'none';
-  document.getElementById('f_empresa_sel').value = '';
+  mostrarDestino(APP.currentAudit?.destino_id);
 }
 
 // ── AUDIT FLOW ────────────────────────────────────────────────────────────────
@@ -1302,11 +1355,11 @@ async function initNewAudit() {
   setTodayDate();
   const tec = document.getElementById('f_tecnico');
   if (tec) tec.value = AUTH.nombre + ' ' + AUTH.apellido;
-  const sel = document.getElementById('f_empresa_sel');
-  if (sel) sel.value = '';
+  mostrarDestino(null);
+  ocultarLogoAuditada();
   document.getElementById('nuevo-cliente-form').style.display = 'none';
   ['f_gps','f_obs','f_empresa'].forEach(x=>{ const el=document.getElementById(x); if(el) el.value=''; }); // no heredar del anterior
-  document.getElementById('f_sector').value = '';
+  document.getElementById('f_sector').value = ''; pintarSectores();
   document.getElementById('f_planta').value = '';
   document.getElementById('f_direccion').value = '';
   showScreen('audit'); switchTab('datos'); renderExtList();
@@ -1339,8 +1392,6 @@ function saveAuditData() {
   ['empresa','sector','planta','direccion','gps','obs'].forEach(f=>{
     const el = document.getElementById('f_'+f); if(el) APP.currentAudit[f] = el.value;
   });
-  const fSel = document.getElementById('f_empresa_sel');
-  if (fSel && fSel.value && fSel.value !== '__nuevo__') APP.currentAudit.destino_id = parseInt(fSel.value);
   const fechaEl = document.getElementById('f_fecha'); if(fechaEl) APP.currentAudit.fecha = fechaEl.value;
   const horaEl  = document.getElementById('f_hora');  if(horaEl)  APP.currentAudit.hora  = horaEl.value;
   saveToStorage();
@@ -1620,8 +1671,7 @@ async function loadAuditFromAPI(id) {
       const el = document.getElementById('f_'+f); if(el) el.value = APP.currentAudit[f]||'';
     });
     const tec = document.getElementById('f_tecnico'); if(tec) tec.value = APP.currentAudit.tecnico;
-    const sel = document.getElementById('f_empresa_sel');
-    if (sel && APP.currentAudit.destino_id) sel.value = APP.currentAudit.destino_id;
+    mostrarDestino(APP.currentAudit.destino_id);
     setTodayDate();
     restoreLogoAuditada();
     showScreen('audit'); switchTab('datos'); renderExtList();
@@ -1727,6 +1777,10 @@ async function generateReport() {
   if (!APP.currentAudit || !APP.currentAudit.extintores.length) {
     showToast('Agregá al menos un extintor antes de generar el informe'); return;
   }
+  if (document.getElementById('f_empresa_sel').value.startsWith('g:') && !APP.currentAudit.destino_id) {
+    switchTab('datos'); document.getElementById('f_est_sel').focus();
+    showToast('⚠ Elegí el establecimiento'); return;
+  }
   const incompletos = APP.currentAudit.extintores.filter(e=>sinRevisar(e)>0).map(e=>'N° '+e.num);
   if (incompletos.length) {
     switchTab('extintores');
@@ -1754,7 +1808,11 @@ async function generateReport() {
     doc.text('EXIT S.A. — Relevamiento de Extintores',margin,12);
     doc.setFontSize(8); doc.setFont(undefined,'normal');
     doc.text('Ref. IRAM 3517-2 | Decreto 351/79 | Res. SRT 301/11',margin,19);
-    doc.text('Fecha emisión: '+new Date().toLocaleDateString('es-AR'),W-margin,19,{align:'right'});
+    // Logo de la empresa auditada, sobre blanco para que se lea.
+    let conLogo=0;
+    if(audit.logoAuditada){try{const p=doc.getImageProperties(audit.logoAuditada),k=Math.min(28/p.width,18/p.height),lw=p.width*k,lh=p.height*k;
+      doc.setFillColor(255,255,255);doc.roundedRect(W-margin-32,3,32,22,1.5,1.5,'F');doc.addImage(audit.logoAuditada,p.fileType,W-margin-16-lw/2,14-lh/2,lw,lh);conLogo=36;}catch(e){/* imagen ilegible: sale sin logo */}}
+    doc.text('Fecha emisión: '+new Date().toLocaleDateString('es-AR'),W-margin-conLogo,19,{align:'right'});
     doc.setTextColor(0,0,0);
 
     let y=36;
@@ -1773,12 +1831,12 @@ async function generateReport() {
     doc.setFillColor(...LGRAY); doc.rect(margin,y-4,W-margin*2,7,'F');
     doc.setTextColor(...DARK); doc.setFontSize(9); doc.setFont(undefined,'bold');
     doc.text('DATOS DE LA VISITA',margin+1,y);
-    y+=5;
+    y+=6.5;
     doc.setFont(undefined,'normal'); doc.setFontSize(8.5);
     infoItems.forEach(([k,v])=>{
       doc.setTextColor(...GRAY); doc.text(k+':',margin,y);
-      doc.setTextColor(0,0,0); doc.text(String(v),margin+38,y);
-      y+=5; if(y>270){doc.addPage();y=20;}
+      doc.setTextColor(0,0,0); const l=doc.splitTextToSize(String(v),W-margin*2-38); doc.text(l,margin+38,y);
+      y+=5+(l.length-1)*3.6; if(y>270){doc.addPage();y=20;}
     });
 
     // ─ Resumen estadístico
@@ -1824,7 +1882,7 @@ async function generateReport() {
       const marbeteDesc = ext.marbete ? (COLORES_MARBETE.find(c=>c.valor===ext.marbete)?.label || ext.marbete) : '—';
       doc.text('Extintor Nº'+String(ext.num).padStart(2,'0')+' — '+ext.clase+' '+ext.capacidad+'kg — Marbete: '+marbeteDesc+' — '+ext.ubicacion,margin+1,y+1);
       doc.setFont(undefined,'bold'); doc.setFontSize(8); doc.setTextColor(...statusColor);
-      doc.text(nokItems.length===0?'✓ CONFORME':'✗ '+nokItems.length+' DESVÍO/S',W-margin-1,y+1,{align:'right'});
+      doc.text(nokItems.length===0?'CONFORME':''+nokItems.length+' DESVÍO/S',W-margin-1,y+1,{align:'right'});
       y+=9;
 
       doc.setFont(undefined,'normal'); doc.setFontSize(7.5); doc.setTextColor(...GRAY);
@@ -1838,13 +1896,13 @@ async function generateReport() {
         dx+=48; if(dx>W-margin-10){dx=margin;y+=4;}
       });
       y+=5;
-      if(expW){ doc.setTextColor(230,126,34); doc.setFont(undefined,'bold'); doc.text('⚠ '+expW,margin,y); y+=4; doc.setFont(undefined,'normal'); doc.setTextColor(0,0,0); }
+      if(expW){ doc.setTextColor(230,126,34); doc.setFont(undefined,'bold'); doc.text(''+expW,margin,y); y+=4; doc.setFont(undefined,'normal'); doc.setTextColor(0,0,0); }
       if(nokItems.length>0){
         nokItems.forEach(item=>{
           if(y>268){doc.addPage();y=20;}
           const d=ext.desvios[item.id];
           doc.setTextColor(192,57,43); doc.setFont(undefined,'bold'); doc.setFontSize(7.5);
-          doc.text('  ✗ '+item.label,margin,y); y+=4;
+          doc.text('  '+item.label,margin,y); y+=4;
           if(d?.selected?.length>0){ doc.setFont(undefined,'normal'); doc.setTextColor(80,20,20); doc.text('    → '+d.selected.join(', '),margin,y); y+=4; }
           if(d?.desc){ doc.setFont(undefined,'italic'); doc.setTextColor(100,30,30); doc.text('    '+d.desc,margin,y); y+=4; }
           doc.setTextColor(0,0,0); doc.setFont(undefined,'normal');
@@ -1896,7 +1954,7 @@ async function generateReport() {
       doc.text('Pág.'+i+'/'+totalPages,W-margin,293,{align:'right'});
     }
 
-    const fname='Extintores_'+(audit.empresa||'Informe').replace(/[^a-zA-Z0-9]/g,'_')+'_'+audit.fecha+'.pdf';
+    const fname='Extintores_'+(audit.empresa||'Informe').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-zA-Z0-9]/g,'_')+'_'+audit.fecha+'.pdf';
     doc.save(fname);
     showToast('✓ PDF generado y descargado');
   } catch(err) {
@@ -2126,8 +2184,9 @@ function initSignature(){
 function clearSig(){sigCtx.clearRect(0,0,document.getElementById('sigCanvas').width,140);if(APP.currentAudit)APP.currentAudit.firma=null;}
 
 function loadPlano(input){if(!input.files[0])return;const r=new FileReader();r.onload=e=>{if(APP.currentAudit)APP.currentAudit.plano=e.target.result;if(e.target.result.startsWith('data:image')){document.getElementById('planoImg').src=e.target.result;document.getElementById('planoPreview').style.display='block';}showToast('Plano cargado ✓');};r.readAsDataURL(input.files[0]);}
-function loadLogoAuditada(input){if(!input.files[0])return;const r=new FileReader();r.onload=e=>{if(APP.currentAudit)APP.currentAudit.logoAuditada=e.target.result;document.getElementById('logoAuditadaImg').src=e.target.result;document.getElementById('logoAuditadaImg').style.display='block';document.getElementById('logoAuditadaPlaceholder').style.display='none';showToast('Logo cargado ✓');};r.readAsDataURL(input.files[0]);input.value='';}
-function clearLogoAuditada(){if(APP.currentAudit)APP.currentAudit.logoAuditada=null;document.getElementById('logoAuditadaImg').src='';document.getElementById('logoAuditadaImg').style.display='none';document.getElementById('logoAuditadaPlaceholder').style.display='block';showToast('Logo quitado');}
+function loadLogoAuditada(input){if(!input.files[0])return;const r=new FileReader();r.onload=e=>{if(APP.currentAudit){APP.currentAudit.logoAuditada=e.target.result;APP.currentAudit.logoAutomatico=false;}document.getElementById('logoAuditadaImg').src=e.target.result;document.getElementById('logoAuditadaImg').style.display='block';document.getElementById('logoAuditadaPlaceholder').style.display='none';showToast('Logo cargado ✓');};r.readAsDataURL(input.files[0]);input.value='';}
+function ocultarLogoAuditada(){document.getElementById('logoAuditadaImg').src='';document.getElementById('logoAuditadaImg').style.display='none';document.getElementById('logoAuditadaPlaceholder').style.display='block';}
+function clearLogoAuditada(){if(APP.currentAudit)APP.currentAudit.logoAuditada=null;ocultarLogoAuditada();showToast('Logo quitado');}
 function restoreLogoAuditada(){if(APP.currentAudit&&APP.currentAudit.logoAuditada){document.getElementById('logoAuditadaImg').src=APP.currentAudit.logoAuditada;document.getElementById('logoAuditadaImg').style.display='block';document.getElementById('logoAuditadaPlaceholder').style.display='none';}}
 
 function showToast(msg){const t=document.getElementById('toast');t.textContent=msg;t.className='toast show';setTimeout(()=>{t.className='toast';},2800);}
