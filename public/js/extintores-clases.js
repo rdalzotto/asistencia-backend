@@ -11,7 +11,7 @@
     ABC: { nombre: 'Polvo químico', fuegos: 'ABC', unidad: 'kg', medidas: POLVO },
     BC: { nombre: 'Polvo químico', fuegos: 'BC', unidad: 'kg', medidas: POLVO },
     CO2: { nombre: 'Dióxido de carbono CO2', fuegos: 'BC', unidad: 'kg', medidas: ['2', '3.5', '5', '7', '10'], sin: ['manometro'], nota: 'El CO2 no lleva manómetro: ese punto queda en «No aplica».' },
-    HCFC: { nombre: 'Gas limpio HCFC', fuegos: 'ABC', unidad: 'kg', medidas: ['1', '2.5', '5', '10'] },
+    HCFC: { nombre: 'Halogenado HCFC 123', fuegos: 'ABC', unidad: 'kg', medidas: ['1', '2.5', '5', '10'] },
     Agua: { nombre: 'Agua bajo presión', fuegos: 'A', unidad: 'L', medidas: ['10', '50', '100'], nota: 'No usar en equipos eléctricos con tensión.' },
     Espuma: { nombre: 'Espuma AFFF', fuegos: 'AB', unidad: 'L', medidas: ['6', '9', '10', '50', '100', '150'], nota: 'No usar en equipos eléctricos con tensión.' },
     K: { nombre: 'Acetato de potasio', fuegos: 'K', unidad: 'L', medidas: ['2.5', '6', '10', '25'] },

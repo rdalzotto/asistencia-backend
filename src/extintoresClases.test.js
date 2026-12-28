@@ -7,6 +7,10 @@ test('están los agentes pedidos, con su clase de fuego y su unidad', () => {
   assert.deepStrictEqual(['Espuma', 'Agua', 'K', 'L', 'D'].map((c) => [C.nombreDe(c), C.capacidades(c)[0]]), [
     ['Espuma AFFF (AB)', '6 L'], ['Agua bajo presión (A)', '10 L'], ['Acetato de potasio (K)', '2.5 L'], ['Para baterías de litio (L)', '1 L'], ['Polvo especial para metales (D)', '5 kg']]);
 });
+test('el halogenado se ofrece como HCFC 123, con el mismo código de siempre', () => {
+  assert.strictEqual(C.nombreDe('HCFC'), 'Halogenado HCFC 123 (ABC)');
+  assert.ok(C.agentes([]).includes('HCFC'));
+});
 test('lo cargado antes, sin unidad, sigue siendo kg', () => {
   assert.strictEqual(C.conUnidad('10'), '10 kg');
   assert.strictEqual(C.verCapacidad('2.5 L'), '2,5 L');
