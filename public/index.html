@@ -18,6 +18,7 @@
 <script src="js/ar-storage.js"></script>
 <script src="js/riesgo5x5.js"></script>
 <script src="js/lugares.js"></script>
+<script src="js/establecimientos.js"></script>
 <script src="js/planillas.js"></script>
 <script src="js/viajes.js"></script>
 <style>
@@ -5866,13 +5867,14 @@ async function cargarDestinosCache() {
 }
 
 async function buscarEmpresaDestino(query) {
-  await cargarDestinosCache();
+  await Establecimientos.cargar();
   const sug=document.getElementById('vis-dest-sugerencias');
   if (!query.trim()) { sug.style.display='none'; return; }
   const filtrados=_destinosCache.filter(d=>d.nombre.toLowerCase().includes(query.toLowerCase())||(d.localidad&&d.localidad.toLowerCase().includes(query.toLowerCase()))).slice(0,8);
-  if (!filtrados.length) { sug.style.display='none'; return; }
+  const grupos=Establecimientos.filasBuscador(query,'paraVisita');
+  if (!filtrados.length && !grupos) { sug.style.display='none'; return; }
   sug.style.display='block';
-  sug.innerHTML=filtrados.map(d=>'<div onclick="seleccionarEmpresa('+d.id+',\''+d.nombre.replace(/'/g,"\\'")+'\',\''+(d.domicilio||'').replace(/'/g,"\\'")+'\',\''+(d.localidad||'').replace(/'/g,"\\'")+'\',\''+(d.lat||'')+'\',\''+(d.lng||'')+'\')" style="padding:10px 12px;cursor:pointer;font-size:13px;border-bottom:1px solid var(--border)" onmouseover="this.style.background=\'var(--bg3)\'" onmouseout="this.style.background=\'\'"><div style="font-weight:600">'+d.nombre+'</div>'+(d.domicilio||d.localidad?'<div style="font-size:11px;color:var(--text2)">'+(d.domicilio&&d.localidad?d.domicilio+', '+d.localidad:d.domicilio||d.localidad)+'</div>':'')+'</div>').join('');
+  sug.innerHTML=grupos+filtrados.map(d=>'<div onclick="seleccionarEmpresa('+d.id+',\''+d.nombre.replace(/'/g,"\\'")+'\',\''+(d.domicilio||'').replace(/'/g,"\\'")+'\',\''+(d.localidad||'').replace(/'/g,"\\'")+'\',\''+(d.lat||'')+'\',\''+(d.lng||'')+'\')" style="padding:10px 12px;cursor:pointer;font-size:13px;border-bottom:1px solid var(--border)" onmouseover="this.style.background=\'var(--bg3)\'" onmouseout="this.style.background=\'\'"><div style="font-weight:600">'+d.nombre+'</div>'+(d.domicilio||d.localidad?'<div style="font-size:11px;color:var(--text2)">'+(d.domicilio&&d.localidad?d.domicilio+', '+d.localidad:d.domicilio||d.localidad)+'</div>':'')+'</div>').join('');
 }
 
 function seleccionarEmpresa(id,nombre,domicilio,localidad,lat,lng) {
@@ -5881,6 +5883,8 @@ function seleccionarEmpresa(id,nombre,domicilio,localidad,lat,lng) {
   document.getElementById('vis-dest-id').value=id;
   document.getElementById('vis-dest-domicilio').value=[domicilio,localidad].filter(Boolean).join(', ');
   document.getElementById('vis-dest-sugerencias').style.display='none';
+  const g=Establecimientos.grupoDe(id);
+  if (g) Establecimientos.paraVisita(g.clienteId,id);
 }
 
 function agregarDestinoVisita() {
@@ -7194,6 +7198,7 @@ function abrirConstanciaEspontanea() {
         <input type="text" id="espontanea-establecimiento" placeholder="Buscá en el listado o escribí un nombre nuevo..." style="width:100%;box-sizing:border-box" autocomplete="off" oninput="buscarEmpresaEspontanea(this.value)" onfocus="buscarEmpresaEspontanea(this.value)">
         <div id="espontanea-sugerencias" style="display:none;position:absolute;left:0;right:0;top:100%;z-index:10;background:var(--bg2);border:1px solid var(--border);border-radius:var(--radius-sm);max-height:220px;overflow-y:auto;box-shadow:0 8px 24px rgba(0,0,0,0.3)"></div>
       </div>
+      <div id="espontanea-lugares"></div>
       <div class="form-group">
         <label>Dirección del frente de trabajo</label>
         <input type="text" id="espontanea-direccion" placeholder="Ej: Av. Urquiza 1200, entre calles..." style="width:100%;box-sizing:border-box">
@@ -7235,24 +7240,26 @@ function abrirConstanciaEspontanea() {
   document.getElementById('espontanea-hora').value = ahora;
   // Intentar GPS automático al abrir
   capturarGPSEspontanea(true);
-  // Precargar listado de empresas para el autocomplete
-  cargarDestinosCache();
+  // Precargar listado de empresas y sus establecimientos para el autocomplete
+  Establecimientos.limpiarEspontanea();
+  Establecimientos.cargar();
 }
 
 async function buscarEmpresaEspontanea(query) {
-  await cargarDestinosCache();
+  await Establecimientos.cargar();
   const sug = document.getElementById('espontanea-sugerencias');
   if (!sug) return;
   if (!query || !query.trim()) { sug.style.display = 'none'; return; }
   const q = query.toLowerCase();
   const filtrados = _destinosCache.filter(d => d.nombre.toLowerCase().includes(q) || (d.localidad && d.localidad.toLowerCase().includes(q))).slice(0, 8);
-  if (!filtrados.length) { sug.style.display = 'none'; return; }
+  const grupos = Establecimientos.filasBuscador(query, 'paraEspontanea');
+  if (!filtrados.length && !grupos) { sug.style.display = 'none'; return; }
   const etiquetas = {cliente:'Cliente', contratista:'Contratista', proveedor:'Proveedor', organismo:'Organismo', otro:'Otro'};
   sug.style.display = 'block';
-  sug.innerHTML = filtrados.map(d => {
+  sug.innerHTML = grupos + filtrados.map(d => {
     const etiqueta = etiquetas[d.tipo] || 'Otro';
     const colorTag = d.tipo === 'contratista' ? 'color:#ffb020;border-color:rgba(255,176,32,0.4)' : 'color:var(--accent);border-color:rgba(0,212,255,0.3)';
-    return '<div onclick="seleccionarEmpresaEspontanea(\''+d.nombre.replace(/'/g,"\\'")+'\',\''+(d.domicilio||'').replace(/'/g,"\\'")+'\',\''+(d.localidad||'').replace(/'/g,"\\'")+'\')" style="padding:10px 12px;cursor:pointer;font-size:13px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px" onmouseover="this.style.background=\'var(--bg3)\'" onmouseout="this.style.background=\'\'">'+
+    return '<div data-id="'+d.id+'" onclick="seleccionarEmpresaEspontanea(\''+d.nombre.replace(/'/g,"\\'")+'\',\''+(d.domicilio||'').replace(/'/g,"\\'")+'\',\''+(d.localidad||'').replace(/'/g,"\\'")+'\',Number(this.dataset.id))" style="padding:10px 12px;cursor:pointer;font-size:13px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px" onmouseover="this.style.background=\'var(--bg3)\'" onmouseout="this.style.background=\'\'">'+
       '<div><div style="font-weight:600">'+d.nombre+'</div>'+
       (d.domicilio || d.localidad ? '<div style="font-size:11px;color:var(--text2)">'+(d.domicilio && d.localidad ? d.domicilio+', '+d.localidad : (d.domicilio||d.localidad))+'</div>' : '')+
       '</div><span style="font-size:10px;border:1px solid;border-radius:20px;padding:2px 8px;white-space:nowrap;'+colorTag+'">'+etiqueta+'</span>'+
@@ -7260,11 +7267,14 @@ async function buscarEmpresaEspontanea(query) {
   }).join('');
 }
 
-function seleccionarEmpresaEspontanea(nombre, domicilio, localidad) {
+function seleccionarEmpresaEspontanea(nombre, domicilio, localidad, id) {
+  Establecimientos.limpiarEspontanea();
   document.getElementById('espontanea-establecimiento').value = nombre;
   if (domicilio) document.getElementById('espontanea-direccion').value = domicilio;
   if (localidad) document.getElementById('espontanea-localidad').value = localidad;
   document.getElementById('espontanea-sugerencias').style.display = 'none';
+  const g = Establecimientos.grupoDe(id);
+  if (g) Establecimientos.paraEspontanea(g.clienteId, id);
 }
 
 async function agregarContratistaEspontanea() {
@@ -7362,6 +7372,7 @@ async function confirmarConstanciaEspontanea() {
     establecimiento,
     direccion,
     localidad,
+    lugares: Establecimientos.lugaresEspontanea(establecimiento),
     hora_inicio: hora,
     gps_lat: lat,
     gps_lng: lng
@@ -7438,10 +7449,11 @@ async function abrirConstancia(visitaId, visitaDatos) {
     }
     if (visitaDatos.hora_inicio) CONST_STATE.datos.hora_inicio = visitaDatos.hora_inicio;
     if (visitaDatos.gps_lat) { CONST_STATE.datos.gps_lat = visitaDatos.gps_lat; CONST_STATE.datos.gps_lng = visitaDatos.gps_lng; }
+    if (visitaDatos.lugares && !visitaDatos.constanciaId) CONST_STATE.datos.lugares = visitaDatos.lugares;
     CONST_STATE.espontanea = true;
   } else if (visitaDatos && visitaDatos.destinos && visitaDatos.destinos.length) {
     // Establecimiento = nombre del primer destino (y todos si hay varios)
-    const nombresDestinos = visitaDatos.destinos.map(d => d.cliente_nombre).filter(Boolean);
+    const nombresDestinos = [...new Set(visitaDatos.destinos.map(d => d.cliente_nombre).filter(Boolean))];
     if (nombresDestinos.length) {
       CONST_STATE.datos.establecimiento_sector = nombresDestinos.join(' / ');
     }
@@ -7452,7 +7464,8 @@ async function abrirConstancia(visitaId, visitaDatos) {
     // Guardar destinos en state para autocompletar
     CONST_STATE.destinosVisita = visitaDatos.destinos;
     // Programada en la vía pública: el lugar se define al llegar, con la ubicación.
-    if (!visitaDatos.constanciaId && visitaDatos.destinos.some(d => Lugares.esViaPublica(d.domicilio))) CONST_STATE.datos.lugares = [{ tipo: 'via_publica', nombre: '', sectores: [], lat: null, lng: null }];
+    // Los sectores elegidos al programar ya vienen cargados.
+    if (!visitaDatos.constanciaId) { try { await Establecimientos.cargar(); } catch {} const ls = Lugares.desdeVisita(Establecimientos.completar(visitaDatos.destinos)); if (ls.length) CONST_STATE.datos.lugares = ls; }
     // Guardar destino_id del primer destino y precargar logo si tiene
     const primerDestino = visitaDatos.destinos[0];
     if (primerDestino?.destino_id) {

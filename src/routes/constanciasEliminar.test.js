@@ -79,3 +79,12 @@ test('guardar: con transacción y sobre la constancia bloqueada; otra empresa no
   assert.equal((await pedir('POST', '/3/guardar-completo', 2, { selecciones: { tipo_visita: [{ item_id: 4 }] } })).code, 404);
   assert.equal((await pedir('POST', '/2/guardar-completo', 2, {})).code, 403);
 });
+
+test('sectores: solo Dirección los edita y se valida lo recibido', async () => {
+  const b = { sectores: [{ nombre: 'Redes', afuera: true }], sin_personal: false };
+  assert.equal((await pedir('PUT', '/sectores/12', 2, b)).code, 403);
+  assert.equal((await pedir('PUT', '/sectores/x', 1, b)).code, 400);
+  assert.equal((await pedir('PUT', '/sectores/12', 1, {})).code, 400);
+  assert.equal((await pedir('PUT', '/sectores/12', 1, b)).code, 404);
+  assert.ok(consultas.some((q) => q.includes('SET sectores = $1, sectores_detalle = $2 WHERE id = $3 AND empleador_id = $4')));
+});

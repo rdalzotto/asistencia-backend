@@ -7,7 +7,7 @@
 // actualización subida al servidor quedaba invisible para el usuario hasta
 // que se le ocurriera borrar el caché a mano. Con Network First evitamos eso.
 
-const CACHE_NAME = 'asistencia-v30';
+const CACHE_NAME = 'asistencia-v31';
 const EXTINTORES_CACHE = 'extintores-v2';
 
 // Assets que se cachean al instalar el SW (para poder abrir la app offline)
@@ -19,6 +19,7 @@ const SHELL_ASSETS = [
   '/js/ar-storage.js',
   '/js/riesgo5x5.js',
   '/js/lugares.js',
+  '/js/establecimientos.js',
   '/js/planillas.js',
   '/js/viajes.js',
   '/js/vendor/jspdf.umd.min.js',

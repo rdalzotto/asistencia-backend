@@ -30,6 +30,8 @@ for (const sql of [
   'ALTER TABLE public.constancias ADD COLUMN IF NOT EXISTS lugares JSONB',
   'ALTER TABLE public.constancias ADD COLUMN IF NOT EXISTS origen_ref TEXT',
   'ALTER TABLE public.destinos_externos ADD COLUMN IF NOT EXISTS sectores JSONB',
+  // { via_publica: [sectores con base acá que trabajan afuera], sin_personal } (28/12/2026).
+  'ALTER TABLE public.destinos_externos ADD COLUMN IF NOT EXISTS sectores_detalle JSONB',
   // Eliminar una constancia (15/12/2026): se archiva, no se borra la fila. Así el
   // número VIS no se repite, queda quién la eliminó y se puede recuperar.
   'ALTER TABLE public.constancias ADD COLUMN IF NOT EXISTS eliminada_en TIMESTAMPTZ',
@@ -68,6 +70,25 @@ router.post('/sectores/:destinoId', auth, async (req, res) => {
   } catch (err) {
     console.error('[CONST] sectores:', err.message);
     res.status(500).json({ error: 'No se pudo guardar el sector' });
+  }
+});
+
+// Lista completa de sectores del establecimiento, cuáles trabajan en la vía
+// pública y si no tiene personal permanente. Solo Dirección.
+router.put('/sectores/:destinoId', auth, soloAdmin, async (req, res) => {
+  if (!/^\d{1,9}$/.test(req.params.destinoId)) return res.status(400).json({ error: 'Establecimiento inválido' });
+  if (!Array.isArray(req.body?.sectores)) return res.status(400).json({ error: 'Faltan los sectores' });
+  try {
+    const filas = req.body.sectores.filter((s) => s && typeof s.nombre === 'string');
+    const sectores = Lugares.limpiarSectores(filas.map((s) => s.nombre));
+    const detalle = { via_publica: Lugares.limpiarSectores(filas.filter((s) => s.afuera === true).map((s) => s.nombre)), sin_personal: req.body.sin_personal === true };
+    const { rows: [d] } = await db.query('UPDATE public.destinos_externos SET sectores = $1, sectores_detalle = $2 WHERE id = $3 AND empleador_id = $4 RETURNING sectores, sectores_detalle',
+      [JSON.stringify(sectores), JSON.stringify(detalle), req.params.destinoId, req.user.empleadorId]);
+    if (!d) return res.status(404).json({ error: 'Establecimiento no encontrado' });
+    res.json(d);
+  } catch (err) {
+    console.error('[CONST] sectores:', err.message);
+    res.status(500).json({ error: 'No se pudieron guardar los sectores' });
   }
 });
 
@@ -622,7 +643,12 @@ router.post('/:id/guardar-completo', auth, async (req, res) => {
       if (Array.isArray(datos.lugares)) {
         const lugares = Lugares.limpiar(datos.lugares);
         await cx.query(`UPDATE public.constancias SET lugares=$1 WHERE id=$2 AND empleador_id=$3`, [JSON.stringify(lugares), req.params.id, req.user.empleadorId]);
-        const sectores = lugares.flatMap((l) => l.sectores);
+        // Los que se eligieron del menú enseñan a su establecimiento; el resto, a la empresa.
+        for (const id of new Set(lugares.map((l) => l.destino_id).filter(Boolean))) {
+          const { rows: [d] } = await cx.query('SELECT id, sectores FROM public.destinos_externos WHERE id = $1 AND empleador_id = $2', [id, req.user.empleadorId]);
+          if (d) await aprenderSectores(cx, d, lugares.filter((l) => l.destino_id === id && l.tipo === 'establecimiento').flatMap((l) => l.sectores));
+        }
+        const sectores = lugares.filter((l) => !l.destino_id).flatMap((l) => l.sectores);
         const nombre = String(datos.establecimiento_sector || '').split(' — ')[0].trim();
         if (sectores.length && nombre) {
           const { rows } = await cx.query('SELECT id, sectores FROM public.destinos_externos WHERE empleador_id = $1 AND activo = TRUE AND lower(trim(nombre)) = lower($2)', [req.user.empleadorId, nombre]);

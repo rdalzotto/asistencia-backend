@@ -1,9 +1,11 @@
 // ── SECTORES Y LUGARES DE UNA CONSTANCIA (24/12/2026, pedido de Rogelio) ─────
 // La empresa visitada va aparte del lugar: una misma constancia puede tener
 // sectores de un establecimiento y frentes en la vía pública, con coordenadas.
-//   datos.lugares = [{ tipo, nombre, sectores: [], lat, lng, precision, hora }]
+//   datos.lugares = [{ tipo, nombre, sectores: [], lat, lng, precision, hora, destino_id, base }]
 //     tipo 'establecimiento' → nombre = planta o edificio
 //     tipo 'via_publica'     → nombre = referencia (esquina, poste, dirección)
+//     destino_id → establecimiento elegido del menú (28/12/2026); en la vía pública es
+//     el que el sector tiene como base, y base es su nombre.
 // Los sectores que se usan se guardan en la empresa para ofrecerlos la próxima vez.
 // La parte de arriba no usa la pantalla: la comparte el servidor.
 (function (global) {
@@ -27,7 +29,8 @@
   function limpiar(lugares) {
     return (Array.isArray(lugares) ? lugares : []).filter(l => l && TITULO[l.tipo]).slice(0, 30).map(l => {
       const lat = num(l.lat, 90), lng = num(l.lng, 180), ok = lat !== null && lng !== null;
-      return { tipo: l.tipo, nombre: txt(l.nombre, 200), sectores: limpiarSectores(l.sectores, 30),
+      const destino = Number(l.destino_id), propio = Number.isInteger(destino) && destino > 0 ? { destino_id: destino, ...(l.base ? { base: txt(l.base, 200) } : {}) } : {};
+      return { ...propio, tipo: l.tipo, nombre: txt(l.nombre, 200), sectores: limpiarSectores(l.sectores, 30),
         lat: ok ? lat : null, lng: ok ? lng : null, precision: ok ? num(l.precision, 1e6) : null, hora: ok && l.hora ? txt(l.hora, 40) : null };
     });
   }
@@ -57,11 +60,76 @@
     if (!ls.length) return '';
     return `<div style="font-size:11px;font-weight:700;color:#555;text-transform:uppercase;margin:6px 0 4px">Sectores y lugares visitados</div>
       <table><tr><th style="width:28%">Lugar</th><th>Sector</th><th style="width:28%">Ubicación GPS</th><th style="width:17%">Fecha y hora</th></tr>
-      ${ls.map(l => `<tr><td style="font-weight:600">${esc(nombreDe(l) || '—')}</td><td>${esc(l.sectores.join(', ') || '—')}</td>
+      ${ls.map(l => `<tr><td style="font-weight:600">${esc(nombreDe(l) || '—')}</td><td>${esc(l.sectores.join(', ') || '—')}${l.base ? `<div style="font-size:10px;color:#666">Base: ${esc(l.base)}</div>` : ''}</td>
         <td style="font-size:10.5px">${l.lat !== null ? `<a href="${esc(mapa(l))}" style="color:#1a6aaa">${l.lat.toFixed(6)}, ${l.lng.toFixed(6)}</a>${l.precision ? ` (±${Math.round(l.precision)} m)` : ''}` : '—'}</td><td style="font-size:10.5px">${esc(horaDe(l) || '—')}</td></tr>`).join('')}</table>`;
   }
 
-  const publico = { VIA_PUBLICA, esViaPublica, limpiar, limpiarSectores, etiquetas, resumen, horaDe, htmlInforme };
+  // ── Menú de establecimientos de un cliente (28/12/2026) ──
+  const sinAcentos = s => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+  // Junta los destinos por cliente del Sistema de Gestión. Solo interesan los
+  // clientes con más de un establecimiento, o con sectores ya cargados.
+  function agrupar(destinos, establecimientos) {
+    const grupos = new Map();
+    for (const e of establecimientos || []) {
+      const d = (destinos || []).find(x => x.id === e.destino_id);
+      if (!d || !e.cliente?.id) continue;
+      if (!grupos.has(e.cliente.id)) grupos.set(e.cliente.id, { clienteId: e.cliente.id, nombre: txt(e.cliente.razonSocial, 200), items: [] });
+      const sectores = limpiarSectores(d.sectores), detalle = d.sectores_detalle || {};
+      const calle = new Set(limpiarSectores(detalle.via_publica).map(s => s.toLowerCase()));
+      grupos.get(e.cliente.id).items.push({ id: d.id, nombre: d.nombre, corto: txt(e.nombre, 200) || d.nombre, domicilio: d.domicilio || '', localidad: d.localidad || '',
+        sectores, afuera: sectores.filter(s => calle.has(s.toLowerCase())), sinPersonal: detalle.sin_personal === true });
+    }
+    const salida = [...grupos.values()].filter(g => g.items.length > 1 || g.items.some(i => i.sectores.length));
+    for (const g of salida) g.items.sort((a, b) => a.corto.localeCompare(b.corto, 'es', { numeric: true }));
+    return salida;
+  }
+  // Un lugar por establecimiento con sus sectores, y uno por cada frente en la calle.
+  function desdeMarcas(grupo, marcas) {
+    const out = [];
+    for (const m of marcas) {
+      const i = grupo.items.find(x => x.id === m.id);
+      if (!i) continue;
+      if (m.tipo === 'calle') { out.push({ tipo: 'via_publica', nombre: '', sectores: [m.sector], lat: null, lng: null, destino_id: i.id, base: i.corto }); continue; }
+      let l = out.find(x => x.tipo === 'establecimiento' && x.destino_id === i.id);
+      if (!l) out.push(l = { tipo: 'establecimiento', nombre: i.corto, sectores: [], lat: null, lng: null, destino_id: i.id });
+      if (m.sector) l.sectores.push(m.sector);
+    }
+    return out;
+  }
+  // Suma lugares a los que ya están: el mismo establecimiento no se repite.
+  function unir(actuales, nuevos) {
+    const out = [...actuales];
+    for (const n of nuevos) {
+      const l = n.tipo === 'establecimiento' && out.find(x => x.tipo === n.tipo && x.destino_id === n.destino_id);
+      if (l) l.sectores = limpiarSectores([...(l.sectores || []), ...n.sectores], 30); else out.push(n);
+    }
+    return out.slice(0, 30);
+  }
+  // La visita programada guarda los sectores en el motivo; al abrir la constancia se recuperan.
+  const MOTIVO = 'Sectores: ';
+  function aDestinos(grupo, lugares) {
+    const out = [];
+    for (const l of lugares) {
+      const i = grupo.items.find(x => x.id === l.destino_id), via = l.tipo === 'via_publica';
+      const ya = via && out.find(x => x.id === i.id && x.via);
+      if (ya) ya.sectores.push(...l.sectores); else out.push({ id: i.id, via, i, sectores: [...l.sectores] });
+    }
+    return out.map(({ via, i, sectores }) => ({ cliente_nombre: i.nombre, domicilio: via ? VIA_PUBLICA : [i.domicilio, i.localidad].filter(Boolean).join(', '),
+      motivo: sectores.length ? MOTIVO + sectores.join(', ') : '', lat: null, lng: null }));
+  }
+  function desdeVisita(destinos) {
+    const out = [];
+    for (const d of destinos || []) {
+      const via = esViaPublica(d.domicilio), motivo = String(d.motivo || '');
+      const sectores = motivo.startsWith(MOTIVO) ? limpiarSectores(motivo.slice(MOTIVO.length).split(','), 30) : [];
+      const propio = d.destino_id ? { destino_id: d.destino_id, ...(via && sectores.length && d.corto ? { base: d.corto } : {}) } : {};
+      if (via) for (const s of sectores.length ? sectores : [null]) out.push({ tipo: 'via_publica', nombre: '', sectores: s ? [s] : [], lat: null, lng: null, ...propio });
+      else if (sectores.length) out.push({ tipo: 'establecimiento', nombre: d.corto || d.cliente_nombre || '', sectores, lat: null, lng: null, ...propio });
+    }
+    return out.slice(0, 30);
+  }
+
+  const publico = { sinAcentos, agrupar, desdeMarcas, unir, aDestinos, desdeVisita, VIA_PUBLICA, esViaPublica, limpiar, limpiarSectores, etiquetas, resumen, horaDe, htmlInforme };
   if (typeof module !== 'undefined' && module.exports) { module.exports = publico; return; }
 
   // ── Pantalla (paso 1 de la constancia). Usa CONST_STATE, api y toast de index.html ──
@@ -70,7 +138,14 @@
     const n = String(CONST_STATE.datos.establecimiento_sector || '').split(' — ')[0].trim().toLowerCase();
     return (_destinosCache || []).find(d => d.id === CONST_STATE.destinoId) || (n && (_destinosCache || []).find(d => String(d.nombre || '').trim().toLowerCase() === n)) || null;
   }
+  // Establecimiento propio del lugar (elegido del menú) o, si no tiene, la empresa.
+  const destinoDe = l => (l.destino_id && (_destinosCache || []).find(d => d.id === Number(l.destino_id))) || null;
+  const grupo = () => Establecimientos.grupoDe(CONST_STATE.destinoId) || Establecimientos.grupoDeNombre(CONST_STATE.datos.establecimiento_sector);
   function opcionesSector(l) {
+    const d = destinoDe(l);
+    if (d && l.tipo === 'establecimiento') return limpiarSectores([...(d.sectores || []), ...(l.sectores || [])]);
+    const calle = l.tipo === 'via_publica' ? (grupo()?.items || []).flatMap(i => i.afuera) : [];
+    if (calle.length) return limpiarSectores([...calle, ...(l.sectores || [])]);
     return limpiarSectores([...(empresa()?.sectores || []), ...lista().flatMap(x => x.sectores || []), ...(l.sectores || [])]);
   }
   function repintar() { guardarDatosPasoActual(); renderConstanciaPaso(); guardarConstanciaTrasAccion(); }
@@ -81,10 +156,11 @@
     const ls = lista();
     return `<div class="form-group" id="ci-lugares"><label>Sectores y lugares visitados</label>
       <div style="font-size:12px;color:var(--text2);margin-bottom:8px">Sumá uno por cada establecimiento o frente de trabajo.</div>
+      ${grupo() ? '<button type="button" class="btn btn-primary" onclick="Establecimientos.paraConstancia()" style="width:100%;margin-bottom:10px">🏢 Elegir establecimientos y sectores</button>' : ''}
       ${ls.map((l, i) => {
         const via = l.tipo === 'via_publica';
         return `<div data-lugar="${i}" style="background:var(--bg3);border:1px solid var(--border);border-radius:10px;padding:12px;margin-bottom:10px">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><b style="font-size:13px">${via ? '🛣' : '🏭'} ${TITULO[l.tipo]}</b>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><b style="font-size:13px">${via ? '🛣' : '🏭'} ${TITULO[l.tipo]}</b>${l.base ? `<span style="font-size:12px;color:var(--text2);flex:1;margin-left:8px">base en ${esc(l.base)}</span>` : ''}
             <button type="button" onclick="Lugares.quitar(${i})" title="Quitar" style="background:none;border:none;color:var(--red);font-size:18px;cursor:pointer">✕</button></div>
           <input type="text" value="${esc(l.nombre || '')}" oninput="Lugares.escribir(${i},this.value)" placeholder="${via ? 'Esquina, dirección, poste o referencia' : 'Planta o edificio'}" style="width:100%;box-sizing:border-box;margin-bottom:8px">
           <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">${opcionesSector(l).map(s => {
@@ -102,12 +178,22 @@
     lista().push({ tipo, nombre: '', sectores: [], lat: null, lng: null });
     repintar();
   }
+  function sumar(nuevos) {
+    guardarDatosPasoActual();
+    CONST_STATE.datos.lugares = unir(lista(), nuevos);
+    renderConstanciaPaso(); guardarConstanciaTrasAccion();
+  }
   function quitar(i) { lista().splice(i, 1); repintar(); }
   function escribir(i, v) { const l = lista()[i]; if (l) l.nombre = v; }
   function sector(i, s) {
     const l = lista()[i]; if (!l) return;
     const k = (l.sectores || []).findIndex(x => x.toLowerCase() === s.toLowerCase());
     if (k >= 0) l.sectores.splice(k, 1); else (l.sectores = l.sectores || []).push(s);
+    // La base es la del primer sector elegido.
+    if (l.tipo === 'via_publica' && l.sectores.length) {
+      const b = (grupo()?.items || []).find(x => x.afuera.includes(l.sectores[0]));
+      if (b) { l.destino_id = b.id; l.base = b.corto; }
+    }
     repintar();
   }
   // callado: al salir del campo sin tocar "Agregar" (por ejemplo, con "Siguiente") no se pierde.
@@ -115,7 +201,7 @@
     const l = lista()[i], nuevos = limpiarSectores((document.getElementById('ci-sector-nuevo-' + i)?.value || '').split(','));
     if (!l || !nuevos.length) return;
     l.sectores = limpiarSectores([...(l.sectores || []), ...nuevos], 30);
-    const e = empresa();
+    const e = destinoDe(l) || empresa();
     if (callado) return guardarConstanciaTrasAccion();
     repintar();
     if (!e) return;
@@ -162,15 +248,18 @@
   // Solo el último: los anteriores ya no son donde está el técnico.
   let cargando = false;
   function gpsAutomatico() {
-    // Los sectores de la empresa vienen con la lista de destinos: si no está, se busca.
-    if (!(_destinosCache || []).length && !cargando) {
+    // Los sectores y establecimientos vienen con la lista de destinos: si no está, se busca.
+    if (!Establecimientos.grupos().length && !cargando) {
       cargando = true;
-      cargarDestinosCache().then(() => {
-        if (empresa()?.sectores?.length && document.getElementById('ci-lugares') && !document.getElementById('ci-lugares').contains(document.activeElement)) { guardarDatosPasoActual(); renderConstanciaPaso(); }
+      Establecimientos.cargar().then(() => {
+        if ((grupo() || empresa()?.sectores?.length) && document.getElementById('ci-lugares') && !document.getElementById('ci-lugares').contains(document.activeElement)) { guardarDatosPasoActual(); renderConstanciaPaso(); }
       }).catch(() => {}).finally(() => { cargando = false; });
     }
-    const ls = lista(), i = ls.length - 1, l = ls[i];
+    // Con varios frentes elegidos del menú no se sabe en cuál está: lo toca el técnico.
+    const ls = lista(), faltan = ls.filter(x => x.tipo === 'via_publica' && x.lat == null);
+    const i = faltan.length === 1 ? ls.indexOf(faltan[0]) : ls.length - 1, l = ls[i];
+    if (l && l.destino_id && faltan.length > 1) return;
     if (l && l.tipo === 'via_publica' && l.lat == null && !pedidos.has(l)) gps(i);
   }
-  global.Lugares = { ...publico, html, agregar, quitar, escribir, sector, sectorNuevo, gps, gpsAutomatico };
+  global.Lugares = { ...publico, html, agregar, sumar, quitar, escribir, sector, sectorNuevo, gps, gpsAutomatico };
 })(typeof window !== 'undefined' ? window : globalThis);

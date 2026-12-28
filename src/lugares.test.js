@@ -30,3 +30,28 @@ test('lugares: reconoce la visita programada en la vía pública', () => {
   assert.ok(L.esViaPublica(L.VIA_PUBLICA));
   assert.ok(!L.esViaPublica('San Martín 100'));
 });
+
+// ── Menú de establecimientos (28/12/2026) ──
+const DEST = [{ id: 1, nombre: 'Coop Central II', domicilio: 'Chile 1', localidad: 'Concordia', sectores: ['Almacenes', 'Redes', 'Obras'], sectores_detalle: { via_publica: ['redes', 'Obras'] } },
+  { id: 2, nombre: 'Coop Archivo', sectores_detalle: { sin_personal: true } }, { id: 3, nombre: 'Otra' }];
+const CRM = [{ destino_id: 1, nombre: 'Central II', cliente: { id: 'c1', razonSocial: 'COOPERATIVA' } }, { destino_id: 2, nombre: 'Archivo', cliente: { id: 'c1', razonSocial: 'COOPERATIVA' } }, { destino_id: 3, nombre: 'Planta', cliente: { id: 'c2', razonSocial: 'OTRA' } }];
+
+test('menú: agrupa por cliente y separa los que trabajan afuera', () => {
+  const g = L.agrupar(DEST, CRM);
+  assert.strictEqual(g.length, 1, 'con un solo establecimiento no hay menú');
+  assert.deepStrictEqual(g[0].items.map(i => [i.corto, i.afuera, i.sinPersonal]), [['Archivo', [], true], ['Central II', ['Redes', 'Obras'], false]]);
+  assert.deepStrictEqual(L.agrupar(DEST, null), []);
+});
+test('menú: local en un lugar, cada frente de calle en el suyo, y no se repite al sumar', () => {
+  const [g] = L.agrupar(DEST, CRM);
+  const ls = L.desdeMarcas(g, [{ id: 1, tipo: 'local', sector: 'Almacenes' }, { id: 1, tipo: 'local', sector: 'Redes' }, { id: 1, tipo: 'calle', sector: 'Redes' }, { id: 1, tipo: 'calle', sector: 'Obras' }, { id: 2, tipo: 'local', sector: '' }]);
+  assert.strictEqual(L.resumen(ls), 'Almacenes, Redes · Central II / Redes · Vía pública / Obras · Vía pública / Archivo');
+  assert.deepStrictEqual(L.limpiar(ls).map(l => [l.destino_id, l.base]), [[1, undefined], [1, 'Central II'], [1, 'Central II'], [2, undefined]]);
+  assert.strictEqual(L.unir(ls, L.desdeMarcas(g, [{ id: 1, tipo: 'local', sector: 'Obras' }])).length, 4);
+  const dest = L.aDestinos(g, L.desdeMarcas(g, [{ id: 1, tipo: 'local', sector: 'Almacenes' }, { id: 1, tipo: 'calle', sector: 'Redes' }, { id: 1, tipo: 'calle', sector: 'Obras' }]));
+  assert.deepStrictEqual(dest.map(d => d.motivo), ['Sectores: Almacenes', 'Sectores: Redes, Obras']);
+  const v = L.desdeVisita(dest);
+  assert.deepStrictEqual(v.map(l => [l.tipo, l.sectores]), [['establecimiento', ['Almacenes']], ['via_publica', ['Redes']], ['via_publica', ['Obras']]]);
+  assert.deepStrictEqual(L.desdeVisita([{ cliente_nombre: 'X', domicilio: 'Calle 1', motivo: 'Control' }]), []);
+  assert.strictEqual(L.desdeVisita([{ cliente_nombre: 'X', domicilio: L.VIA_PUBLICA }]).length, 1);
+});
