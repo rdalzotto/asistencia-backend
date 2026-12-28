@@ -9,6 +9,7 @@
 <link rel="manifest" href="/manifest.json">
 <script src="js/ar-storage.js"></script>
 <script src="js/lugares.js"></script>
+<script src="js/extintores-clases.js"></script>
 <title>EXIT S.A. — Relevamiento de Extintores</title>
 <style>
   :root {
@@ -67,7 +68,10 @@
   .field input:focus, .field select:focus { outline: none; border-color: var(--green); }
   .field textarea { min-height: 70px; resize: vertical; }
   .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-  .field-row3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+  .field-row3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .field-row > .field { min-width: 0; }
+  .field input, .field select { min-width: 0; max-width: 100%; }
+  @media (max-width: 520px) { .topbar { gap: 8px; padding: 10px 12px; } .topbar-logo { max-width: 30vw; height: auto !important; } .topbar > div:has(> svg[viewBox="0 0 80 100"]) { display: none !important; } }
 
   .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 12px 20px; border-radius: var(--radius-sm); font-size: 15px; font-weight: 600; cursor: pointer; border: none; transition: all 0.15s; font-family: var(--font); }
   .btn-primary { background: var(--green); color: white; width: 100%; margin-top: 8px; }
@@ -1003,6 +1007,7 @@ let APP = {
   auditorias: [],        // loaded from API
   currentAudit: null,
   destinos: [],          // loaded from API
+  usados: [],            // agentes y capacidades cargados antes
   grupos: [],            // clientes con varios establecimientos (Sistema de Gestión)
   colegas: [],           // for sharing
   currentShareId: null,
@@ -1063,15 +1068,17 @@ async function init() {
       try { const d = await apiExt(url); await ARStorage.set(clave, d); return d; }
       catch { return (await ARStorage.get(clave)) || []; }
     };
-    const [destinos, auditorias, colegas, crm] = await Promise.all([
+    const [destinos, auditorias, colegas, usados, crm] = await Promise.all([
       conCopia('/api/config/destinos', 'cache_destinos'),
       conCopia('/api/extintores/auditorias', 'ext_cache_auditorias'),
       AUTH.empleadoId ? conCopia('/api/extintores/colegas', 'ext_cache_colegas') : Promise.resolve([]),
+      conCopia('/api/extintores/usados', 'ext_cache_usados'),
       conCopia('/api/crm/establecimientos', 'crm_establecimientos'), // la misma copia que usan las constancias
     ]);
     APP.destinos   = destinos;
     APP.auditorias = auditorias;
     APP.colegas    = colegas;
+    APP.usados     = usados;
     APP.grupos     = Lugares.agrupar(destinos, crm.establecimientos);
   } catch(e) { console.error('Data load error:', e); }
 
@@ -1366,7 +1373,7 @@ async function initNewAudit() {
 }
 
 function addExtinguisherObj(num) {
-  const ext = { num, clase:'ABC', capacidad:'10', ubicacion:'', nroSerie:'', anioFab:'',
+  const ext = { num, clase:'ABC', capacidad:'10 kg', ubicacion:'', nroSerie:'', anioFab:'',
     proxServicio:'', pruebahid:'', marbete: COLORES_MARBETE.find(c=>c.digito===String(new Date().getFullYear()).slice(-1))?.valor || '', checks:{}, desvios:{}, fotoPuesto:null };
   CHECK_ITEMS.forEach(c=>{ ext.checks[c.id]=''; }); // sin revisar: nada arranca aprobado
   APP.currentAudit.extintores.push(ext);
@@ -1382,6 +1389,7 @@ function addExtinguisher() {
 }
 
 function sortExtinguishers() {
+  NUEVO = null;
   APP.currentAudit.extintores.sort((a,b)=>(Number(a.num)||0)-(Number(b.num)||0));
   saveAuditData(); renderExtList();
   showToast('✓ Extintores ordenados por número');
@@ -1650,7 +1658,7 @@ async function loadAuditFromAPI(id) {
       extintores: (data.extintores||[]).map(item=>({
         num:          item.numero,
         clase:        item.tipo || 'ABC',
-        capacidad:    item.capacidad || '10',
+        capacidad:    Clases.conUnidad(item.capacidad),
         marbete:      item.agente || 'azul',
         ubicacion:    item.ubicacion || '',
         nroSerie:     item.numero_serie || '',
@@ -1665,6 +1673,7 @@ async function loadAuditFromAPI(id) {
     // Todo vuelve a "sin revisar": hay que controlarlo de nuevo
     APP.currentAudit.extintores.forEach(ext=>{
       ext.checks = {}; CHECK_ITEMS.forEach(c=>{ ext.checks[c.id]=''; });
+      (Clases.describir(ext.clase).sin||[]).forEach(p=>{ ext.checks[p]='na'; });
       ext.desvios = {}; // clear old desvíos for fresh evaluation
     });
     ['empresa','sector','planta','direccion','gps','obs'].forEach(f=>{
@@ -1786,6 +1795,11 @@ async function generateReport() {
     switchTab('extintores');
     showToast('⚠ Faltan puntos sin revisar en: ' + incompletos.join(', ')); return;
   }
+  const sinCap = APP.currentAudit.extintores.filter(e=>!e.capacidad).map(e=>'N° '+e.num);
+  if (sinCap.length) {
+    switchTab('extintores');
+    showToast('⚠ Falta la capacidad en: ' + sinCap.join(', ')); return;
+  }
   // Save to API first
   showToast('Guardando auditoría...');
   const saved = await saveAuditToAPI();
@@ -1880,7 +1894,7 @@ async function generateReport() {
       doc.setFillColor(245,245,245); doc.rect(margin,y-3,W-margin*2,8,'F');
       doc.setFont(undefined,'bold'); doc.setFontSize(8.5); doc.setTextColor(...DARK);
       const marbeteDesc = ext.marbete ? (COLORES_MARBETE.find(c=>c.valor===ext.marbete)?.label || ext.marbete) : '—';
-      doc.text('Extintor Nº'+String(ext.num).padStart(2,'0')+' — '+ext.clase+' '+ext.capacidad+'kg — Marbete: '+marbeteDesc+' — '+ext.ubicacion,margin+1,y+1);
+      doc.text(doc.splitTextToSize('Extintor Nº'+String(ext.num).padStart(2,'0')+' — '+[Clases.nombreDe(ext.clase)+' '+Clases.verCapacidad(ext.capacidad),ext.ubicacion].filter(Boolean).join(' — '),W-margin*2-28)[0],margin+1,y+1);
       doc.setFont(undefined,'bold'); doc.setFontSize(8); doc.setTextColor(...statusColor);
       doc.text(nokItems.length===0?'CONFORME':''+nokItems.length+' DESVÍO/S',W-margin-1,y+1,{align:'right'});
       y+=9;
@@ -1889,6 +1903,7 @@ async function generateReport() {
       const details=[
         ['N° Serie',ext.nroSerie||'—'],['Año fab.',ext.anioFab||'—'],
         ['Próx. servicio',ext.proxServicio||'—'],['P. hidráulica',ext.pruebahid||'—'],
+        ['Marbete',marbeteDesc],
       ];
       let dx=margin;
       details.forEach(([k,v])=>{
@@ -1978,7 +1993,7 @@ function renderExtList() {
             ${ext.fotoPuesto?`<img src="${ext.fotoPuesto}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:50%;opacity:0.85;">`:''}
             <span style="position:relative;z-index:1;${ext.fotoPuesto?'text-shadow:0 0 3px rgba(0,0,0,0.7);':''}">${String(ext.num).padStart(2,'0')}</span>
           </div>
-          <div><div class="ext-info">${ext.clase||'Sin clase'} — ${ext.capacidad||'?'} kg</div><div class="ext-sub">${ext.ubicacion||'Sin ubicación'}</div></div>
+          <div><div class="ext-info">${escE(Clases.nombreDe(ext.clase))} — ${escE(Clases.verCapacidad(ext.capacidad))||'<span style="color:var(--red)">falta la capacidad</span>'}</div><div class="ext-sub">${ext.ubicacion||'Sin ubicación'}</div></div>
         </div>
         <div style="display:flex;align-items:center;gap:8px;">
           ${nokCount>0?`<span class="badge badge-nok">${nokCount} desvío${nokCount>1?'s':''}</span>`:pend>0?'':`<span class="badge badge-ok">OK</span>`}${pend>0?`<span class="badge" style="background:#fff3cd;color:#7a5200">${pend} sin revisar</span>`:''}
@@ -1997,6 +2012,46 @@ function marcarPendientesOk(idx) {
   saveAuditData(); renderExtList();
   const b=document.getElementById('extBody'+idx); if(b) b.classList.add('open');
 }
+// ── Agente y capacidad (js/extintores-clases.js). «Otro…» abre un formulario corto y lo
+// que se agrega queda en la lista, también para los demás al sincronizar ──
+const escE = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let NUEVO = null; // { idx, que:'agente'|'capacidad', fuegos:Set, nombre }
+const usadosExt = () => [...APP.usados, ...(APP.currentAudit?.extintores||[])];
+function repintarExt(idx) {
+  saveAuditData(); renderExtList();
+  document.getElementById('extBody'+idx)?.classList.add('open');
+}
+function elegirAgente(idx, v) {
+  NUEVO = v==='__otro__' ? { idx, que:'agente', fuegos:new Set(), nombre:'' } : null;
+  if (!NUEVO) Clases.cambiarAgente(APP.currentAudit.extintores[idx], v, usadosExt());
+  repintarExt(idx);
+  if (NUEVO) document.getElementById('nuevo-agente')?.focus();
+}
+function elegirCapacidad(idx, v) {
+  NUEVO = v==='__otra__' ? { idx, que:'capacidad' } : null;
+  if (!NUEVO) APP.currentAudit.extintores[idx].capacidad = v;
+  repintarExt(idx);
+  if (NUEVO) document.getElementById('nueva-capacidad')?.focus();
+}
+function formNuevo(idx) {
+  if (NUEVO?.idx!==idx) return '';
+  const caja = h => `<div style="border:1.5px dashed var(--green-mid);border-radius:8px;padding:12px;margin-bottom:12px;">${h}<div style="display:flex;gap:8px;margin-top:10px;"><button type="button" class="btn btn-primary btn-sm" style="flex:1;margin-top:0;" onclick="guardarNuevo(${idx})">Agregar</button><button type="button" class="btn btn-secondary btn-sm" style="flex:1;margin-top:0;" onclick="NUEVO=null;repintarExt(${idx})">Cancelar</button></div></div>`;
+  if (NUEVO.que==='capacidad') return caja(`<div class="field-row"><div class="field"><label>Capacidad</label><input type="text" inputmode="decimal" id="nueva-capacidad" placeholder="Ej: 2,5"></div>
+    <div class="field"><label>Unidad</label><select id="nueva-unidad">${['kg','L'].map(u=>`<option value="${u}" ${Clases.describir(APP.currentAudit.extintores[idx].clase).unidad===u?'selected':''}>${u==='L'?'litros':'kg'}</option>`).join('')}</select></div></div>`);
+  return caja(`<div class="field"><label>Agente extintor</label><input type="text" id="nuevo-agente" maxlength="60" value="${escE(NUEVO.nombre)}" placeholder="Como figura en la etiqueta" oninput="NUEVO.nombre=this.value"></div>
+    <div style="font-size:12px;font-weight:700;color:var(--gray-700);margin-bottom:6px;">¿Para qué fuegos sirve?</div>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;">${Object.entries(Clases.FUEGOS).map(([f,t])=>{const on=NUEVO.fuegos.has(f);return `<button type="button" class="btn btn-sm ${on?'btn-primary':'btn-secondary'}" style="width:auto;margin:0;" aria-pressed="${on}" onclick="NUEVO.fuegos.${on?'delete':'add'}('${f}');repintarExt(${idx})">${on?'✓ ':''}${f} · ${t}</button>`;}).join('')}</div>`);
+}
+function guardarNuevo(idx) {
+  const ext = APP.currentAudit.extintores[idx];
+  try {
+    if (NUEVO.que==='agente') Clases.cambiarAgente(ext, Clases.armarAgente(NUEVO.nombre, NUEVO.fuegos), usadosExt());
+    else ext.capacidad = Clases.armarCapacidad(document.getElementById('nueva-capacidad').value, document.getElementById('nueva-unidad').value);
+  } catch (e) { showToast('⚠ ' + e.message); return; }
+  APP.usados.push({ clase: ext.clase, capacidad: ext.capacidad });
+  ARStorage.set('ext_cache_usados', APP.usados).catch(()=>{});
+  NUEVO = null; repintarExt(idx);
+}
 function renderExtBody(ext,idx) {
   const expWarn=checkExpiry(ext);
   let h=`<div class="field" style="margin-bottom:10px;">
@@ -2004,9 +2059,11 @@ function renderExtBody(ext,idx) {
     <input type="number" min="1" max="999" value="${ext.num}" style="font-size:20px;font-weight:800;color:var(--green);text-align:center;" oninput="updateExtNum(${idx},this.value)" onchange="updateExtNum(${idx},this.value)">
   </div>
   <div class="field-row3">
-    <div class="field"><label>Clase</label><select oninput="updateExt(${idx},'clase',this.value)">${['ABC','BC','CO2','HCFC','Agua'].map(c=>`<option ${ext.clase===c?'selected':''}>${c}</option>`).join('')}</select></div>
-    <div class="field"><label>Cap.(kg)</label><select oninput="updateExt(${idx},'capacidad',this.value)">${['2','4','5','6','10','12','25','50'].map(c=>`<option ${ext.capacidad===c?'selected':''}>${c}</option>`).join('')}</select></div>
+    <div class="field" style="grid-column:span 2;"><label>Agente y clase de fuego</label><select onchange="elegirAgente(${idx},this.value)">${Clases.agentes(usadosExt(),ext.clase).map(c=>`<option value="${escE(c)}" ${ext.clase===c?'selected':''}>${escE(Clases.nombreDe(c))}</option>`).join('')}<option value="__otro__" ${NUEVO?.idx===idx&&NUEVO.que==='agente'?'selected':''}>➕ Otro agente…</option></select></div>
+    <div class="field"><label>Capacidad</label><select onchange="elegirCapacidad(${idx},this.value)"><option value="">— Elegir —</option>${Clases.capacidades(ext.clase,usadosExt(),ext.capacidad).map(c=>`<option value="${escE(c)}" ${Clases.conUnidad(ext.capacidad)===c?'selected':''}>${escE(Clases.verCapacidad(c))}</option>`).join('')}<option value="__otra__" ${NUEVO?.idx===idx&&NUEVO.que==='capacidad'?'selected':''}>➕ Otra…</option></select></div>
   </div>
+  ${formNuevo(idx)}
+  <div style="font-size:12px;color:var(--gray-700);line-height:1.5;margin:-4px 0 12px;">${escE(Clases.fuegosDe(ext.clase))}${Clases.describir(ext.clase).nota?`<br><b>${escE(Clases.describir(ext.clase).nota)}</b>`:''}</div>
   <div class="field">
     <label>Marbete (IRAM 3517-2 — color por año de servicio)</label>
     <div style="display:flex;align-items:center;gap:8px;">
@@ -2107,7 +2164,7 @@ function removeExtPhoto(idx){ APP.currentAudit.extintores[idx].fotoPuesto=null; 
 function toggleExt(idx){ document.getElementById('extBody'+idx).classList.toggle('open'); }
 function updateExt(idx,field,val){ if(APP.currentAudit){ APP.currentAudit.extintores[idx][field]=val; saveAuditData(); } }
 function updateExtNum(idx,val){ const n=parseInt(val); if(!n||n<1)return; APP.currentAudit.extintores[idx].num=n; const circle=document.querySelector('#extRow'+idx+' .ext-num span'); if(circle)circle.textContent=String(n).padStart(2,'0'); saveAuditData(); }
-function removeExt(idx){ APP.currentAudit.extintores.splice(idx,1); renderExtList(); }
+function removeExt(idx){ NUEVO=null; APP.currentAudit.extintores.splice(idx,1); renderExtList(); }
 function setCheck(extIdx,itemId,val){ APP.currentAudit.extintores[extIdx].checks[itemId]=val; if(val==='nok'){openDevModal(extIdx,itemId);}else{saveAuditData();renderExtList();const b=document.getElementById('extBody'+extIdx);if(b)b.classList.add('open');} }
 
 function openDevModal(extIdx,itemId){

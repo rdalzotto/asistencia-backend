@@ -264,6 +264,18 @@ router.patch('/auditorias/:id', auth, async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+// ─── GET /api/extintores/usados (agentes y capacidades ya cargados, para ofrecerlos) ──
+router.get('/usados', auth, async (req, res) => {
+  try {
+    const { rows } = await db.query(
+      `SELECT i.tipo AS clase, i.capacidad FROM public.auditoria_ext_items i
+         JOIN public.auditorias_extintores a ON a.id = i.auditoria_id
+        WHERE a.empleador_id=$1 AND i.tipo IS NOT NULL
+        GROUP BY 1,2 ORDER BY max(i.id) DESC LIMIT 200`, [req.user.empleadorId]);
+    res.json(rows);
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 // ─── GET /api/extintores/colegas (empleados del mismo empleador) ─────────────
 router.get('/colegas', auth, async (req, res) => {
   try {

@@ -19,6 +19,7 @@ const SHELL_ASSETS = [
   '/js/ar-storage.js',
   '/js/riesgo5x5.js',
   '/js/lugares.js',
+  '/js/extintores-clases.js',
   '/js/establecimientos.js',
   '/js/moviles.js',
   '/js/informes-externos.js',
