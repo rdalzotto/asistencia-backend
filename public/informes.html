@@ -17,7 +17,7 @@ h1{font-size:22px;margin:8px 0 4px}h2{font-size:16px;margin:28px 0 8px}p{margin:
  const m=document.getElementById('m'),esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  let k=location.hash.slice(1);
  try{if(k)localStorage.setItem('exit_informes',k);else k=localStorage.getItem('exit_informes')||''}catch(e){}
- const fecha=f=>f?f.slice(0,10).split('-').reverse().join('/'):'',estados={RECIBIDO:['Recibido',''],VALIDADO:['Aprobado','ok'],RECHAZADO:['Devuelto','mal']};
+ const fecha=f=>f?f.slice(0,10).split('-').reverse().join('/'):'',estados={RECIBIDO:['Recibido',''],VALIDADO:['Archivado','ok'],RECHAZADO:['Devuelto','mal']};
  let subidos=[],ocupado=false,datos=null;
  async function pedir(o){let r;try{r=await fetch('/api/informes-externos/externo',{...o,headers:{'X-Acceso':k,...(o&&o.headers)}})}catch(e){throw Error('Sin conexión. Probá de nuevo cuando tengas señal.')}
   const j=await r.json().catch(()=>({}));if(!r.ok)throw Error(r.status===413?'El archivo pesa más de 25 MB.':j.error||'No se pudo. Probá de nuevo.');return j}
@@ -35,7 +35,7 @@ h1{font-size:22px;margin:8px 0 4px}h2{font-size:16px;margin:28px 0 8px}p{margin:
   for(let i=0;i<fs.length;i++){const s=subidos[i];s.e='Subiendo…';pintar();
    try{const r=await pedir({method:'POST',headers:{'Content-Type':'application/pdf','X-Nombre':encodeURIComponent(fs[i].name.slice(0,150))},body:fs[i]});
     if(r.repetido){s.e=r.devuelto?'Es el mismo archivo que se devolvió: subí el corregido':'Ya estaba cargado, no hace falta subirlo de nuevo';s.c=r.devuelto?'mal':''}
-    else{s.d=[fecha(r.fecha),r.direccion].filter(Boolean).join(' · ');s.e=r.correccion?'Recibido: reemplaza al anterior de esa visita':'Recibido';s.c='ok'}
+    else{s.d=[fecha(r.fecha),r.direccion].filter(Boolean).join(' · ');s.e=r.correccion?'Recibido: reemplaza al anterior de esa visita':'Listo, recibido';s.c='ok'}
    }catch(e){s.e=e.message;s.c='mal'}pintar()}
   ocupado=false;try{datos=await pedir()}catch(e){}pintar();
  }
