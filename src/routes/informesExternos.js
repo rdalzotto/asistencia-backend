@@ -192,6 +192,19 @@ router.get('/', ruta(async (req, res) => {
       WHERE i.empleador_id = $1 AND i.estado <> 'REEMPLAZADO' ORDER BY (i.estado = 'RECIBIDO') DESC, i.fecha DESC NULLS FIRST, i.id DESC LIMIT 400`, [req.user.empleadorId]);
   res.json(rows);
 }));
+// Lo archivado entre dos fechas, para el reporte (el cálculo lo hace reporte-colaboradores.js).
+router.get('/reporte', ruta(async (req, res) => {
+  const { desde, hasta } = req.query, f = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v)) && !Number.isNaN(Date.parse(v));
+  if (!f(desde) || !f(hasta)) throw falla(400, 'Revisá el período');
+  const { rows } = await db.query(
+    `SELECT i.id, to_char(i.fecha, 'YYYY-MM-DD') AS fecha, i.cliente_id, d.crm_establecimiento_id AS est, i.datos, i.leido->'temas' AS temas,
+            coalesce(nullif(i.leido->>'auditor', ''), a.nombre) AS auditor, i.leido->'lat' AS lat, i.leido->'lng' AS lng
+       FROM public.informes_externos i LEFT JOIN public.destinos_externos d ON d.id = i.destino_id LEFT JOIN public.externos_accesos a ON a.id = i.acceso_id
+      WHERE i.empleador_id = $1 AND i.estado = 'VALIDADO' AND i.fecha BETWEEN $2 AND $3 ORDER BY i.fecha, i.id`, [req.user.empleadorId, desde, hasta]);
+  const { establecimientos = [] } = await crm.establecimientos().catch(() => ({}));
+  const porEst = new Map(establecimientos.map((e) => [e.id, e.cliente])), porId = new Map(establecimientos.map((e) => [e.cliente?.id, e.cliente]));
+  res.json(rows.map(({ est, datos: { nota, ...datos }, ...r }) => { const c = porEst.get(est) || porId.get(r.cliente_id); return { ...r, datos, cliente_id: c?.id || r.cliente_id, cliente: c?.razonSocial || null }; }));
+}));
 async function uno(req, campos) {
   const { rows: [i] } = await db.query(`SELECT ${campos} FROM public.informes_externos WHERE id = $1 AND empleador_id = $2`, [Number(req.params.id) || 0, req.user.empleadorId]);
   if (!i) throw falla(404, 'No existe ese informe');

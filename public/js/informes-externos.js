@@ -35,7 +35,7 @@
     const filas = lista.filter(i => i.estado === filtro);
     caja(cabeza('Informes de colaboradores', 'Se leen y se archivan solos. Podés abrir y revisar el que quieras.', 'cerrar') + `<div style="overflow-y:auto;flex:1;padding:16px"><div style="max-width:760px;margin:0 auto">
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">${Object.entries(ESTADO).map(([k, [t]]) => `<button type="button" class="btn btn-sm ${filtro === k ? 'btn-primary' : 'btn-secondary'}" data-ie="filtro" data-v="${k}" aria-pressed="${filtro === k}">${t} (${n(k)})</button>`).join('')}
-        <label class="btn btn-secondary btn-sm" style="cursor:pointer">+ Subir PDF<input type="file" accept="application/pdf,.pdf" multiple hidden id="ie-subir"></label></div>
+        <button type="button" class="btn btn-secondary btn-sm" data-ie="reporte">📊 Reporte mensual y anual</button><label class="btn btn-secondary btn-sm" style="cursor:pointer">+ Subir PDF<input type="file" accept="application/pdf,.pdf" multiple hidden id="ie-subir"></label></div>
       ${filas.map(i => {
         const des = (i.desvios || []).filter(d => d.estado !== 'NO_CORRESPONDE'), crit = des.filter(d => d.critico).length, pend = des.filter(d => d.estado === 'PENDIENTE').length;
         return `<button type="button" data-ie="ver" data-id="${i.id}" style="display:block;width:100%;text-align:left;background:var(--bg2);border:1px solid var(--border);border-radius:12px;padding:12px 14px;margin-bottom:8px;color:var(--text);font-family:var(--font);cursor:pointer">
@@ -141,6 +141,7 @@
     const a = b.dataset.ie, id = b.dataset.id;
     if (a === 'cerrar') return cerrar();
     if (a === 'lista') return abrir();
+    if (a === 'reporte') return ReporteColaboradores.abrir();
     if (a === 'filtro') { filtro = b.dataset.v; return pintarLista(); }
     if (a === 'ver') return ver(id);
     if (a === 'desvio') { tomar(); X.d.desvios[b.dataset.k].estado = b.dataset.v; const f = document.getElementById('ie-form'), y = f.scrollTop; [...f.querySelectorAll(`[data-ie="desvio"][data-k="${b.dataset.k}"]`)].forEach(z => { const on = z === b; z.setAttribute('aria-pressed', on); z.classList.toggle('btn-primary', on); z.classList.toggle('btn-secondary', !on); }); f.scrollTop = y; return; }
