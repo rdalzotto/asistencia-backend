@@ -21,6 +21,7 @@ const SHELL_ASSETS = [
   '/js/lugares.js',
   '/js/establecimientos.js',
   '/js/moviles.js',
+  '/js/informes-externos.js',
   '/js/planillas.js',
   '/js/viajes.js',
   '/js/vendor/jspdf.umd.min.js',

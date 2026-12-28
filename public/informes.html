@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><meta name="robots" content="noindex"><title>Informes de visita · EXIT S.A.</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f7;color:#1c2733;font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:560px;margin:0 auto;padding:20px 16px 48px}header{background:#fff;border-bottom:3px solid #0a9b46;padding:16px;text-align:center;font-weight:700;font-size:18px}
+h1{font-size:22px;margin:8px 0 4px}h2{font-size:16px;margin:28px 0 8px}p{margin:0 0 12px}.gris{color:#5a6875;font-size:14px}
+.subir{display:block;width:100%;background:#0a7f3a;color:#fff;border:0;border-radius:12px;padding:18px;font:700 18px inherit;font-family:inherit;text-align:center;cursor:pointer}
+.subir:focus-within{outline:3px solid #f2b705;outline-offset:2px}.subir input{position:absolute;opacity:0;width:1px;height:1px}.subir.no{background:#8c9aa5}
+.f{background:#fff;border:1px solid #d9e0e6;border-radius:12px;padding:12px 14px;margin-bottom:8px}.f b{display:block;overflow-wrap:anywhere}
+.e{display:inline-block;font-size:13px;font-weight:600;border-radius:12px;padding:2px 10px;margin-top:6px;background:#e4eaf0;color:#33424f}
+.ok{background:#d8f3e1;color:#0a5c2b}.mal{background:#fde2df;color:#97190c}
+</style></head><body><header>EXIT S.A.</header><main id="m"><p class="gris">Cargando…</p></main>
+<script>
+// La clave viaja después del «#»: el navegador no la manda en la dirección al servidor.
+(function(){
+ const m=document.getElementById('m'),esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ let k=location.hash.slice(1);
+ try{if(k)localStorage.setItem('exit_informes',k);else k=localStorage.getItem('exit_informes')||''}catch(e){}
+ const fecha=f=>f?f.slice(0,10).split('-').reverse().join('/'):'',estados={RECIBIDO:['Recibido',''],VALIDADO:['Aprobado','ok'],RECHAZADO:['Devuelto','mal']};
+ let subidos=[],ocupado=false,datos=null;
+ async function pedir(o){let r;try{r=await fetch('/api/informes-externos/externo',{...o,headers:{'X-Acceso':k,...(o&&o.headers)}})}catch(e){throw Error('Sin conexión. Probá de nuevo cuando tengas señal.')}
+  const j=await r.json().catch(()=>({}));if(!r.ok)throw Error(r.status===413?'El archivo pesa más de 25 MB.':j.error||'No se pudo. Probá de nuevo.');return j}
+ const ficha=(t,sub,e,cl)=>`<div class="f"><b>${esc(t)}</b>${sub?`<span class="gris">${esc(sub)}</span><br>`:''}<span class="e ${cl}">${esc(e)}</span></div>`;
+ function pintar(){
+  m.innerHTML=`<h1>Hola, ${esc(datos.nombre)}</h1><p>Subí acá los PDF de tus visitas. Podés elegir varios juntos.</p>
+  <label class="subir ${ocupado?'no':''}">${ocupado?'Subiendo…':'Elegir informes PDF'}<input type="file" id="a" accept="application/pdf,.pdf" multiple ${ocupado?'disabled':''}></label>
+  <div aria-live="polite">${subidos.length?'<h2>Esta carga</h2>'+subidos.map(s=>ficha(s.n,s.d,s.e,s.c)).join(''):''}</div>
+  <h2>Informes anteriores</h2>${datos.informes.length?datos.informes.map(i=>ficha(i.tipo||i.nombre_archivo||'Informe',[fecha(i.fecha),i.direccion,i.motivo&&'Motivo: '+i.motivo].filter(Boolean).join(' · '),estados[i.estado][0],estados[i.estado][1])).join(''):'<p class="gris">Todavía no subiste ninguno.</p>'}
+  <p class="gris" style="margin-top:24px">EXIT archiva estos informes y los usa para las estadísticas de cada empresa.</p>`;
+  document.getElementById('a').onchange=e=>subir([...e.target.files]);
+ }
+ async function subir(fs){
+  if(!fs.length)return;ocupado=true;subidos=fs.map(f=>({n:f.name,d:'',e:'En espera',c:''}));pintar();
+  for(let i=0;i<fs.length;i++){const s=subidos[i];s.e='Subiendo…';pintar();
+   try{const r=await pedir({method:'POST',headers:{'Content-Type':'application/pdf','X-Nombre':encodeURIComponent(fs[i].name.slice(0,150))},body:fs[i]});
+    if(r.repetido){s.e=r.devuelto?'Es el mismo archivo que se devolvió: subí el corregido':'Ya estaba cargado, no hace falta subirlo de nuevo';s.c=r.devuelto?'mal':''}
+    else{s.d=[fecha(r.fecha),r.direccion].filter(Boolean).join(' · ');s.e=r.correccion?'Recibido: reemplaza al anterior de esa visita':'Recibido';s.c='ok'}
+   }catch(e){s.e=e.message;s.c='mal'}pintar()}
+  ocupado=false;try{datos=await pedir()}catch(e){}pintar();
+ }
+ async function abrir(){if(!k){m.innerHTML='<h1>Falta el enlace</h1><p>Abrí esta página desde el enlace que te pasó EXIT.</p>';return}
+  try{datos=await pedir();pintar()}catch(e){m.innerHTML=`<h1>No se pudo abrir</h1><p>${esc(e.message)}</p><button class="subir" id="r">Probar de nuevo</button>`;document.getElementById('r').onclick=abrir}}
+ abrir();
+})();
+</script></body></html>

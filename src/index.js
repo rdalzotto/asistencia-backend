@@ -55,6 +55,7 @@ app.use('/api/riesgos',        require('./routes/riesgos'));
 app.use('/api/planillas',      require('./routes/planillas'));
 app.use('/api/jornadas-especiales', require('./routes/jornadasEspeciales'));
 app.use('/api/viajes',         require('./routes/viajes'));
+app.use('/api/informes-externos', require('./routes/informesExternos'));
 app.use('/api/integracion/v1', require('./routes/integracion')); // solo lectura, para el CRM
 
 // ─── Health check ─────────────────────────────────────────────────────────────
