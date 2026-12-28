@@ -142,10 +142,10 @@
   const destinoDe = l => (l.destino_id && (_destinosCache || []).find(d => d.id === Number(l.destino_id))) || null;
   const grupo = () => Establecimientos.grupoDe(CONST_STATE.destinoId) || Establecimientos.grupoDeNombre(CONST_STATE.datos.establecimiento_sector);
   function opcionesSector(l) {
-    const d = destinoDe(l);
-    if (d && l.tipo === 'establecimiento') return limpiarSectores([...(d.sectores || []), ...(l.sectores || [])]);
-    const calle = l.tipo === 'via_publica' ? (grupo()?.items || []).flatMap(i => i.afuera) : [];
-    if (calle.length) return limpiarSectores([...calle, ...(l.sectores || [])]);
+    // Solo los sectores del establecimiento (o de la base, si es en la calle), sin
+    // mezclar los de otros establecimientos del cliente (pedido de Rogelio, 28/12/2026).
+    const d = destinoDe(l) || (grupo() && empresa());
+    if (d) return limpiarSectores([...(d.sectores || []), ...(l.sectores || [])]);
     return limpiarSectores([...(empresa()?.sectores || []), ...lista().flatMap(x => x.sectores || []), ...(l.sectores || [])]);
   }
   function repintar() { guardarDatosPasoActual(); renderConstanciaPaso(); guardarConstanciaTrasAccion(); }
