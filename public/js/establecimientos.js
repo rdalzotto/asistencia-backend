@@ -1,8 +1,8 @@
 // ── MENÚ DE ESTABLECIMIENTOS Y SECTORES DE UN CLIENTE (28/12/2026, pedido de Rogelio) ──
-// Al elegir una empresa con varios establecimientos se abre un solo menú con todos
-// y sus sectores. Cada sector se puede marcar de dos maneras:
-//   · «En el lugar»: se revisan las condiciones de seguridad del local.
-//   · «En la vía pública»: solo los que tienen ahí la base pero trabajan afuera.
+// Al elegir una empresa con varios establecimientos se abre un menú con dos entradas:
+//   · «En un establecimiento»: aparecen todos sus sectores.
+//   · «En la vía pública»: los que trabajan afuera, de a uno, porque el informe va
+//     al responsable de ese sector, que está en el establecimiento donde tiene la base.
 // Los establecimientos y a qué cliente pertenecen salen del Sistema de Gestión; los
 // sectores, de cada destino. Funciona sin señal con las copias del dispositivo.
 (function (global) {
@@ -43,6 +43,23 @@
   const rotulo = t => `<div style="font-size:12px;color:var(--text2);margin:12px 0 6px">${t}</div>`;
   const fila = h => `<div style="display:flex;flex-wrap:wrap;gap:8px">${h}</div>`;
 
+  function vistaCalle(g) {
+    const con = g.items.filter(i => i.afuera.length);
+    if (!con.length) return `<p style="font-size:13px;color:var(--text2)">Todavía no hay sectores marcados como «Vía pública». Dirección los marca en «En un establecimiento», «Editar sectores».</p>`;
+    return `<div style="font-size:12px;color:var(--text2)">${M.varios ? 'Marcá los sectores a visitar.' : 'Elegí el sector que encontraste trabajando.'}</div>`
+      + con.map(i => rotulo('Base en ' + esc(i.corto)) + fila(i.afuera.map(s => chip(i.id, 'calle', s)).join(''))).join('');
+  }
+  function vistaLocal(g) {
+    return g.items.map(i => {
+      const n = [...M.marcas].filter(k => k.startsWith(i.id + '|local|')).length, abierto = M.abierto === i.id;
+      return `<div style="border:1px solid ${n ? 'var(--accent)' : 'var(--border)'};border-radius:12px;margin-bottom:8px;background:var(--bg3)">
+        <button type="button" data-abrir="${i.id}" aria-expanded="${abierto}" style="display:flex;width:100%;gap:10px;align-items:center;text-align:left;background:none;border:none;color:var(--text);padding:12px 14px;cursor:pointer;font-family:var(--font)">
+          <span style="flex:1"><b style="font-size:15px">${esc(i.corto)}</b><span style="display:block;font-size:12px;color:var(--text2)">${esc([i.domicilio, i.sinPersonal ? 'sin personal permanente' : ''].filter(Boolean).join(' · '))}</span></span>
+          ${n ? `<span style="font-size:12px;color:var(--accent)">${n} elegido${n === 1 ? '' : 's'}</span>` : ''}<span aria-hidden="true" style="color:var(--text2)">${abierto ? '▲' : '▼'}</span></button>
+        ${abierto ? `<div style="padding:0 14px 14px">${fila(chip(i.id, 'local', '', 'Todo el establecimiento') + i.sectores.map(s => chip(i.id, 'local', s)).join(''))}
+          ${STATE.rol === 'admin' ? `<button type="button" data-editar="${i.id}" class="btn btn-secondary btn-sm" style="margin-top:12px">✏️ Editar sectores y responsables</button>` : ''}</div>` : ''}</div>`;
+    }).join('');
+  }
   function pintar() {
     const caja = document.getElementById('menu-establecimientos');
     if (!caja) return;
@@ -52,17 +69,8 @@
     caja.innerHTML = `<div style="background:var(--bg2);border-radius:16px;width:100%;max-width:560px;max-height:92vh;display:flex;flex-direction:column;overflow:hidden">
       <div style="padding:18px 18px 10px"><div style="font-size:17px;font-weight:700">¿Qué se visita?</div>
         <div style="font-size:12px;color:var(--text2);margin-top:2px">${esc(g.nombre)}</div></div>
-      <div data-lista style="overflow-y:auto;padding:0 18px;flex:1">${g.items.map(i => {
-        const n = [...M.marcas].filter(k => k.startsWith(i.id + '|')).length, abierto = M.abierto === i.id;
-        return `<div style="border:1px solid ${n ? 'var(--accent)' : 'var(--border)'};border-radius:12px;margin-bottom:8px;background:var(--bg3)">
-          <button type="button" data-abrir="${i.id}" aria-expanded="${abierto}" style="display:flex;width:100%;gap:10px;align-items:center;text-align:left;background:none;border:none;color:var(--text);padding:12px 14px;cursor:pointer;font-family:var(--font)">
-            <span style="flex:1"><b style="font-size:15px">${esc(i.corto)}</b><span style="display:block;font-size:12px;color:var(--text2)">${esc([i.domicilio, i.sinPersonal ? 'sin personal permanente' : ''].filter(Boolean).join(' · '))}</span></span>
-            ${n ? `<span style="font-size:12px;color:var(--accent)">${n} elegido${n === 1 ? '' : 's'}</span>` : ''}<span aria-hidden="true" style="color:var(--text2)">${abierto ? '▲' : '▼'}</span></button>
-          ${abierto ? `<div style="padding:0 14px 14px">
-            ${i.afuera.length ? rotulo('En la vía pública: sectores que tienen acá su base') + fila(i.afuera.map(s => chip(i.id, 'calle', s)).join('')) : ''}
-            ${rotulo('En el lugar: condiciones de seguridad del local')}${fila(chip(i.id, 'local', '', 'Todo el establecimiento') + i.sectores.map(s => chip(i.id, 'local', s)).join(''))}
-            ${STATE.rol === 'admin' ? `<button type="button" data-editar="${i.id}" class="btn btn-secondary btn-sm" style="margin-top:12px">✏️ Editar sectores</button>` : ''}</div>` : ''}</div>`;
-      }).join('')}</div>
+      <div style="display:flex;gap:8px;padding:0 18px 12px">${[['local', '🏭 En un establecimiento'], ['calle', '🛣 En la vía pública']].map(([v, t]) => `<button type="button" data-vista="${v}" aria-pressed="${M.vista === v}" class="btn ${M.vista === v ? 'btn-primary' : 'btn-secondary'}" style="flex:1;font-size:13px;padding:11px 8px">${t}</button>`).join('')}</div>
+      <div data-lista style="overflow-y:auto;padding:0 18px 12px;flex:1">${M.vista === 'calle' ? vistaCalle(g) : vistaLocal(g)}</div>
       <div style="display:flex;gap:10px;padding:14px 18px;border-top:1px solid var(--border)"><button type="button" class="btn btn-secondary" data-cerrar style="flex:1">Cancelar</button>
         <button type="button" class="btn btn-primary" data-listo style="flex:2" ${M.marcas.size ? '' : 'disabled'}>${M.marcas.size ? `Agregar (${M.marcas.size})` : 'Elegí al menos uno'}</button></div></div>`;
     caja.querySelector('[data-lista]').scrollTop = arriba;
@@ -78,13 +86,22 @@
   }
 
   // alConfirmar(lugares, principal, grupo): principal = destino del primer elegido.
-  function abrir(grupo, destinoId, alConfirmar) {
-    M = { clienteId: grupo.clienteId, abierto: destinoId ? Number(destinoId) : null, marcas: new Set(), alConfirmar };
+  // varios: al programar se pueden marcar varios sectores de la calle; en la constancia, uno.
+  function abrir(grupo, destinoId, alConfirmar, varios) {
+    M = { clienteId: grupo.clienteId, abierto: destinoId ? Number(destinoId) : null, marcas: new Set(), alConfirmar, varios: !!varios, vista: 'local' };
     capa('menu-establecimientos', 900).onclick = e => {
       const b = e.target.closest('button');
       if (!b) return;
       if (b.dataset.abrir) M.abierto = M.abierto === Number(b.dataset.abrir) ? null : Number(b.dataset.abrir);
-      else if (b.dataset.m !== undefined) { if (!M.marcas.delete(b.dataset.m)) M.marcas.add(b.dataset.m); }
+      else if (b.dataset.vista) {
+        // En la constancia es una cosa o la otra: cada informe va a su responsable.
+        if (!M.varios && b.dataset.vista !== M.vista) M.marcas.clear();
+        M.vista = b.dataset.vista;
+      } else if (b.dataset.m !== undefined) {
+        const estaba = M.marcas.delete(b.dataset.m);
+        if (M.vista === 'calle' && !M.varios) M.marcas.clear();
+        if (!estaba) M.marcas.add(b.dataset.m);
+      }
       else if (b.dataset.editar) return editar(Number(b.dataset.editar));
       else if ('cerrar' in b.dataset) return document.getElementById('menu-establecimientos').remove();
       else if ('listo' in b.dataset) {
@@ -103,19 +120,21 @@
     const i = _grupos.flatMap(g => g.items).find(x => x.id === id);
     if (!i) return;
     if (!navigator.onLine) return toast('Para editar los sectores hace falta señal', 'info');
-    let filas = i.sectores.map(s => ({ nombre: s, afuera: i.afuera.includes(s) })), sinPersonal = i.sinPersonal;
+    let filas = i.sectores.map(s => ({ nombre: s, afuera: i.afuera.includes(s), responsable: i.responsables[s.toLowerCase()] || '' })), sinPersonal = i.sinPersonal;
+    const contactos = _grupos.find(g => g.items.includes(i)).contactos;
     const caja = capa('editar-sectores', 910);
     const leer = () => {
-      filas = [...caja.querySelectorAll('[data-fila]')].map(f => ({ nombre: f.querySelector('[type=text]').value, afuera: f.querySelector('[type=checkbox]').checked }));
+      filas = [...caja.querySelectorAll('[data-fila]')].map(f => ({ nombre: f.querySelector('[type=text]').value, afuera: f.querySelector('[type=checkbox]').checked, responsable: f.querySelector('select').value }));
       sinPersonal = caja.querySelector('#es-sin-personal').checked;
     };
     const dibujar = () => {
       caja.innerHTML = `<div style="background:var(--bg2);border-radius:16px;padding:18px;width:100%;max-width:520px;max-height:92vh;overflow-y:auto">
         <div style="font-size:16px;font-weight:700;margin-bottom:4px">Sectores de ${esc(i.corto)}</div>
-        <div style="font-size:12px;color:var(--text2);margin-bottom:12px">Tildá «Vía pública» en los que tienen acá la base y trabajan afuera.</div>
-        ${filas.map((f, k) => `<div data-fila style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><input type="text" aria-label="Sector" maxlength="80" value="${esc(f.nombre)}" style="flex:1;min-width:0">
+        <div style="font-size:12px;color:var(--text2);margin-bottom:12px">Tildá «Vía pública» en los que tienen acá la base y trabajan afuera. El informe se le propone al responsable del sector.${contactos.length ? '' : ' <b>Todavía no hay contactos cargados</b>: agregalos en «Contactos de planta» o en el Sistema de Gestión.'}</div>
+        ${filas.map((f, k) => `<div data-fila style="border:1px solid var(--border);border-radius:10px;padding:10px;margin-bottom:8px"><div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><input type="text" aria-label="Sector" maxlength="80" value="${esc(f.nombre)}" style="flex:1;min-width:0">
           <label style="display:flex;gap:5px;align-items:center;font-size:12px;white-space:nowrap"><input type="checkbox" ${f.afuera ? 'checked' : ''} style="width:auto;margin:0"> Vía pública</label>
-          <button type="button" data-quitar="${k}" aria-label="Quitar ${esc(f.nombre)}" style="background:none;border:none;color:var(--red);font-size:18px;cursor:pointer">✕</button></div>`).join('')}
+          <button type="button" data-quitar="${k}" aria-label="Quitar ${esc(f.nombre)}" style="background:none;border:none;color:var(--red);font-size:18px;cursor:pointer">✕</button></div>
+          <select aria-label="Responsable de ${esc(f.nombre)}" style="width:100%"><option value="">Responsable: sin asignar</option>${contactos.map(c => `<option value="${esc(c.id)}" ${c.id === f.responsable ? 'selected' : ''}>${esc([c.nombre, c.cargo, c.establecimiento].filter(Boolean).join(' · '))}${c.email ? '' : ' (sin correo)'}</option>`).join('')}</select></div>`).join('')}
         <button type="button" data-sumar class="btn btn-secondary btn-sm">+ Sector</button>
         <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin:16px 0"><input type="checkbox" id="es-sin-personal" ${sinPersonal ? 'checked' : ''} style="width:auto;margin:0"> No tiene personal permanente</label>
         <div style="display:flex;gap:10px"><button type="button" class="btn btn-secondary" data-cerrar style="flex:1">Cancelar</button><button type="button" class="btn btn-primary" data-guardar style="flex:2">Guardar</button></div></div>`;
@@ -126,7 +145,7 @@
       if ('cerrar' in b.dataset) return caja.remove();
       leer();
       if (b.dataset.quitar !== undefined) { filas.splice(Number(b.dataset.quitar), 1); return dibujar(); }
-      if ('sumar' in b.dataset) { filas.push({ nombre: '', afuera: false }); dibujar(); return [...caja.querySelectorAll('[type=text]')].pop().focus(); }
+      if ('sumar' in b.dataset) { filas.push({ nombre: '', afuera: false, responsable: '' }); dibujar(); return [...caja.querySelectorAll('[type=text]')].pop().focus(); }
       if (!('guardar' in b.dataset)) return;
       b.disabled = true;
       try {
@@ -179,7 +198,7 @@
       visDestinos.push(...L.aDestinos(g, lugares));
       for (const c of ['buscar', 'nombre', 'id', 'domicilio', 'motivo']) document.getElementById('vis-dest-' + c).value = '';
       renderizarDestinosVisita();
-    });
+    }, true);
   }
 
   // Renglón que encabeza las sugerencias de los dos buscadores.
@@ -194,5 +213,31 @@
     abrir(g, null, lugares => Lugares.sumar(lugares));
   }
 
-  global.Establecimientos = { cargar, grupos: () => _grupos, grupoDe, grupoDeNombre, completar, paraEspontanea, limpiarEspontanea, lugaresEspontanea, paraVisita, paraConstancia, filasBuscador, abrir };
+  // Visita programada con varios lugares: una constancia por cada uno, porque cada
+  // informe va a su responsable. Se elige con cuál se empieza.
+  function elegirLugar(lugares) {
+    return new Promise(ok => {
+      const d = capa('elegir-lugar', 900);
+      d.innerHTML = `<div style="background:var(--bg2);border-radius:16px;padding:20px;width:100%;max-width:460px;max-height:90vh;overflow-y:auto">
+        <div style="font-size:16px;font-weight:700">¿Cuál estás visitando ahora?</div>
+        <div style="font-size:12px;color:var(--text2);margin:4px 0 14px">Conviene una constancia por cada uno: así cada responsable recibe la suya. Para los demás, volvé a la visita y elegí «Nueva».</div>
+        ${lugares.map((l, k) => `<button type="button" class="btn btn-secondary" data-k="${k}" style="width:100%;margin-bottom:8px;text-align:left">${l.tipo === 'via_publica' ? '🛣' : '🏭'} ${esc(L.resumen([l]))}</button>`).join('')}
+        <button type="button" data-k="todos" style="width:100%;background:none;border:none;color:var(--text2);padding:10px;cursor:pointer;font-family:var(--font)">Todos en una sola constancia</button></div>`;
+      d.onclick = e => {
+        const k = e.target.closest('[data-k]')?.dataset.k;
+        if (k === undefined) return;
+        d.remove(); ok(k === 'todos' ? lugares : [lugares[Number(k)]]);
+      };
+    });
+  }
+
+  // Responsables de los sectores de la constancia abierta, para proponerlos al enviar.
+  async function responsables() {
+    if (!_grupos.length) await cargar();
+    return L.responsablesDe(_grupos, CONST_STATE.datos.lugares);
+  }
+  const htmlResponsables = lista => lista.length ? `<div style="margin-bottom:16px"><div style="font-size:12px;color:var(--text2);font-weight:600;margin-bottom:8px;text-transform:uppercase">Responsables de los sectores visitados</div>
+    ${lista.map(r => `<div style="background:var(--bg3);border-radius:8px;padding:8px 12px;margin-bottom:6px;font-size:13px"><b>${esc(r.sector)}</b>: ${r.nombre ? esc(r.nombre) + (r.emails.length ? '' : ' <span style="color:var(--orange)">(sin correo cargado)</span>') : '<span style="color:var(--orange)">sin responsable asignado</span>'}</div>`).join('')}</div>` : '';
+
+  global.Establecimientos = { elegirLugar, responsables, htmlResponsables, cargar, grupos: () => _grupos, grupoDe, grupoDeNombre, completar, paraEspontanea, limpiarEspontanea, lugaresEspontanea, paraVisita, paraConstancia, filasBuscador, abrir };
 })(window);

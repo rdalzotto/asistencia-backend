@@ -30,7 +30,8 @@ for (const sql of [
   'ALTER TABLE public.constancias ADD COLUMN IF NOT EXISTS lugares JSONB',
   'ALTER TABLE public.constancias ADD COLUMN IF NOT EXISTS origen_ref TEXT',
   'ALTER TABLE public.destinos_externos ADD COLUMN IF NOT EXISTS sectores JSONB',
-  // { via_publica: [sectores con base acá que trabajan afuera], sin_personal } (28/12/2026).
+  // { via_publica: [sectores con base acá que trabajan afuera], sin_personal,
+  //   responsables: { sector: id del contacto en el Sistema de Gestión } } (28/12/2026).
   'ALTER TABLE public.destinos_externos ADD COLUMN IF NOT EXISTS sectores_detalle JSONB',
   // Eliminar una constancia (15/12/2026): se archiva, no se borra la fila. Así el
   // número VIS no se repite, queda quién la eliminó y se puede recuperar.
@@ -81,7 +82,8 @@ router.put('/sectores/:destinoId', auth, soloAdmin, async (req, res) => {
   try {
     const filas = req.body.sectores.filter((s) => s && typeof s.nombre === 'string');
     const sectores = Lugares.limpiarSectores(filas.map((s) => s.nombre));
-    const detalle = { via_publica: Lugares.limpiarSectores(filas.filter((s) => s.afuera === true).map((s) => s.nombre)), sin_personal: req.body.sin_personal === true };
+    const detalle = { via_publica: Lugares.limpiarSectores(filas.filter((s) => s.afuera === true).map((s) => s.nombre)), sin_personal: req.body.sin_personal === true,
+      responsables: Object.fromEntries(filas.filter((s) => typeof s.responsable === 'string' && /^[\w-]{1,60}$/.test(s.responsable)).slice(0, 60).map((s) => [(Lugares.limpiarSectores([s.nombre])[0] || '').toLowerCase(), s.responsable])) };
     const { rows: [d] } = await db.query('UPDATE public.destinos_externos SET sectores = $1, sectores_detalle = $2 WHERE id = $3 AND empleador_id = $4 RETURNING sectores, sectores_detalle',
       [JSON.stringify(sectores), JSON.stringify(detalle), req.params.destinoId, req.user.empleadorId]);
     if (!d) return res.status(404).json({ error: 'Establecimiento no encontrado' });

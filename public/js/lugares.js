@@ -73,15 +73,33 @@
     for (const e of establecimientos || []) {
       const d = (destinos || []).find(x => x.id === e.destino_id);
       if (!d || !e.cliente?.id) continue;
-      if (!grupos.has(e.cliente.id)) grupos.set(e.cliente.id, { clienteId: e.cliente.id, nombre: txt(e.cliente.razonSocial, 200), items: [] });
+      if (!grupos.has(e.cliente.id)) grupos.set(e.cliente.id, { clienteId: e.cliente.id, nombre: txt(e.cliente.razonSocial, 200), items: [], contactos: [] });
+      for (const c of e.contactos || []) grupos.get(e.cliente.id).contactos.push({ id: String(c.id), nombre: c.nombre || '', cargo: c.cargo || '', email: c.email || '', establecimiento: txt(e.nombre, 200) });
       const sectores = limpiarSectores(d.sectores), detalle = d.sectores_detalle || {};
       const calle = new Set(limpiarSectores(detalle.via_publica).map(s => s.toLowerCase()));
       grupos.get(e.cliente.id).items.push({ id: d.id, nombre: d.nombre, corto: txt(e.nombre, 200) || d.nombre, domicilio: d.domicilio || '', localidad: d.localidad || '',
-        sectores, afuera: sectores.filter(s => calle.has(s.toLowerCase())), sinPersonal: detalle.sin_personal === true });
+        sectores, afuera: sectores.filter(s => calle.has(s.toLowerCase())), sinPersonal: detalle.sin_personal === true, responsables: detalle.responsables || {} });
     }
     const salida = [...grupos.values()].filter(g => g.items.length > 1 || g.items.some(i => i.sectores.length));
     for (const g of salida) g.items.sort((a, b) => a.corto.localeCompare(b.corto, 'es', { numeric: true }));
     return salida;
+  }
+  // Responsable de cada sector visitado: un contacto del cliente en el Sistema de Gestión.
+  function responsablesDe(grupos, lugares) {
+    const out = [], vistos = new Set();
+    for (const l of limpiar(lugares)) {
+      const g = l.destino_id && (grupos || []).find(x => x.items.some(i => i.id === l.destino_id));
+      if (!g) continue;
+      const i = g.items.find(x => x.id === l.destino_id);
+      for (const s of l.sectores) {
+        const k = i.id + '|' + s.toLowerCase();
+        if (vistos.has(k)) continue;
+        vistos.add(k);
+        const c = g.contactos.find(x => x.id === i.responsables[s.toLowerCase()]);
+        out.push({ sector: s, nombre: c ? c.nombre : '', emails: c ? c.email.split(/[,;\s]+/).filter(e => e.includes('@')) : [] });
+      }
+    }
+    return out;
   }
   // Un lugar por establecimiento con sus sectores, y uno por cada frente en la calle.
   function desdeMarcas(grupo, marcas) {
@@ -129,7 +147,7 @@
     return out.slice(0, 30);
   }
 
-  const publico = { sinAcentos, agrupar, desdeMarcas, unir, aDestinos, desdeVisita, VIA_PUBLICA, esViaPublica, limpiar, limpiarSectores, etiquetas, resumen, horaDe, htmlInforme };
+  const publico = { responsablesDe, sinAcentos, agrupar, desdeMarcas, unir, aDestinos, desdeVisita, VIA_PUBLICA, esViaPublica, limpiar, limpiarSectores, etiquetas, resumen, horaDe, htmlInforme };
   if (typeof module !== 'undefined' && module.exports) { module.exports = publico; return; }
 
   // ── Pantalla (paso 1 de la constancia). Usa CONST_STATE, api y toast de index.html ──
@@ -190,7 +208,9 @@
   function sector(i, s) {
     const l = lista()[i]; if (!l) return;
     const k = (l.sectores || []).findIndex(x => x.toLowerCase() === s.toLowerCase());
-    if (k >= 0) l.sectores.splice(k, 1); else (l.sectores = l.sectores || []).push(s);
+    if (k >= 0) l.sectores.splice(k, 1);
+    else if (l.tipo === 'via_publica' && grupo()) l.sectores = [s]; // en la calle, un sector por frente
+    else (l.sectores = l.sectores || []).push(s);
     // La base es la del primer sector elegido.
     if (l.tipo === 'via_publica' && l.sectores.length) {
       const b = (grupo()?.items || []).find(x => x.afuera.includes(l.sectores[0]));

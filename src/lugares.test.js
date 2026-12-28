@@ -55,3 +55,11 @@ test('menú: local en un lugar, cada frente de calle en el suyo, y no se repite 
   assert.deepStrictEqual(L.desdeVisita([{ cliente_nombre: 'X', domicilio: 'Calle 1', motivo: 'Control' }]), []);
   assert.strictEqual(L.desdeVisita([{ cliente_nombre: 'X', domicilio: L.VIA_PUBLICA }]).length, 1);
 });
+test('responsable: cada sector propone el suyo, y avisa si falta', () => {
+  const dest = [{ ...DEST[0], sectores_detalle: { via_publica: ['Redes'], responsables: { redes: 'k1' } } }, DEST[1]];
+  const crm = CRM.map((e, n) => n === 1 ? { ...e, contactos: [{ id: 'k1', nombre: 'Jefe', email: 'a@x.com; b@x.com' }] } : e);
+  const g = L.agrupar(dest, crm);
+  assert.deepStrictEqual(L.responsablesDe(g, [{ tipo: 'via_publica', sectores: ['Redes'], destino_id: 1 }, { tipo: 'establecimiento', nombre: 'Central II', sectores: ['Redes', 'Obras'], destino_id: 1 }]),
+    [{ sector: 'Redes', nombre: 'Jefe', emails: ['a@x.com', 'b@x.com'] }, { sector: 'Obras', nombre: '', emails: [] }]);
+  assert.deepStrictEqual(L.responsablesDe(g, [{ tipo: 'via_publica', sectores: ['Redes'] }]), []);
+});

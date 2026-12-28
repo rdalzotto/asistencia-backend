@@ -7465,7 +7465,7 @@ async function abrirConstancia(visitaId, visitaDatos) {
     CONST_STATE.destinosVisita = visitaDatos.destinos;
     // Programada en la vía pública: el lugar se define al llegar, con la ubicación.
     // Los sectores elegidos al programar ya vienen cargados.
-    if (!visitaDatos.constanciaId) { try { await Establecimientos.cargar(); } catch {} const ls = Lugares.desdeVisita(Establecimientos.completar(visitaDatos.destinos)); if (ls.length) CONST_STATE.datos.lugares = ls; }
+    if (!visitaDatos.constanciaId) { try { await Establecimientos.cargar(); } catch {} const ls = Lugares.desdeVisita(Establecimientos.completar(visitaDatos.destinos)); if (ls.length) CONST_STATE.datos.lugares = ls.length > 1 ? await Establecimientos.elegirLugar(ls) : ls; }
     // Guardar destino_id del primer destino y precargar logo si tiene
     const primerDestino = visitaDatos.destinos[0];
     if (primerDestino?.destino_id) {
@@ -9427,6 +9427,11 @@ async function enviarConstanciaEmail() {
     try { grupos = await api('/constancias/grupos-email?destino_id=' + CONST_STATE.destinoId); } catch {}
   }
 
+  // El informe se le propone al responsable de cada sector visitado (28/12/2026).
+  let respSectores = [];
+  try { respSectores = await Establecimientos.responsables(); } catch {}
+  for (const em of respSectores.flatMap(r => r.emails)) if (!_emailDestinatarios.includes(em)) _emailDestinatarios.push(em);
+
   const overlay = document.createElement('div');
   overlay.id = 'modal-email-constancia';
   overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.7);z-index:900;display:flex;align-items:center;justify-content:center;padding:16px;overflow-y:auto';
@@ -9453,6 +9458,7 @@ async function enviarConstanciaEmail() {
       <div style="font-size:16px;font-weight:700;margin-bottom:4px">📧 Enviar por email</div>
       <div style="font-size:12px;color:var(--text2);margin-bottom:18px">${numero}</div>
 
+      ${Establecimientos.htmlResponsables(respSectores)}
       ${gruposHTML}
 
       <div style="font-size:12px;color:var(--text2);font-weight:600;margin-bottom:8px;text-transform:uppercase">Destinatarios</div>
@@ -9484,6 +9490,7 @@ async function enviarConstanciaEmail() {
       </div>
     </div>`;
   document.body.appendChild(overlay);
+  renderEmailChips();
 }
 
 function renderEmailChips() {
@@ -9491,7 +9498,7 @@ function renderEmailChips() {
   if (!cont) return;
   cont.innerHTML = _emailDestinatarios.map((em, i) =>
     `<span style="display:inline-flex;align-items:center;gap:5px;background:rgba(0,212,255,0.15);border:1px solid rgba(0,212,255,0.3);color:var(--accent);border-radius:20px;padding:3px 10px;font-size:12px">
-      ${em}
+      ${escHtml(em)}
       <button onclick="_emailDestinatarios.splice(${i},1);renderEmailChips()" style="background:none;border:none;color:inherit;font-size:14px;cursor:pointer;padding:0;line-height:1">×</button>
     </span>`
   ).join('');
