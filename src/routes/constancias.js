@@ -13,6 +13,7 @@ const { auth, soloAdmin } = require('../middleware/auth');
 const Riesgo5x5 = require('../../public/js/riesgo5x5.js');
 const Lugares = require('../../public/js/lugares.js');
 const Firmantes = require('../services/firmantesService');
+const Firma = require('../services/firmaConstancia');
 for (const sql of [
   'ALTER TABLE public.constancia_desvios ADD COLUMN IF NOT EXISTS probabilidad INTEGER',
   'ALTER TABLE public.constancia_desvios ADD COLUMN IF NOT EXISTS severidad_valor INTEGER',
@@ -352,7 +353,7 @@ router.get('/', auth, async (req, res) => {
   if (estado) { params.push(estado); where += ` AND c.estado = $${params.length}`; }
   try {
     const { rows } = await db.query(`
-      SELECT c.*, e.nombre, e.apellido, v.fecha as visita_fecha, COALESCE(d.id, c.destino_id) as destino_id, d.nombre as cliente_nombre, d.logo_url as cliente_logo_url
+      SELECT c.*, ${Firma.PEDIDO_VIVO} AS firma_pedida, e.nombre, e.apellido, v.fecha as visita_fecha, COALESCE(d.id, c.destino_id) as destino_id, d.nombre as cliente_nombre, d.logo_url as cliente_logo_url
       FROM public.constancias c
       JOIN public.empleados e ON e.id = c.empleado_id
       LEFT JOIN public.visitas v ON v.id = c.visita_id
@@ -635,6 +636,11 @@ router.post('/:id/guardar-completo', auth, async (req, res) => {
       await cx.query('ROLLBACK');
       return res.status(403).json({ error: 'Esta constancia ya fue enviada y no puede ser modificada.' });
     }
+    // La firma vale para lo que el cliente leyó (30/12/2026): cambiar lo escrito exige
+    // pedirla de nuevo. Lo cargado sin señal se manda junto con su firma y no se frena.
+    let firmada = await Firma.firmaQueCierra(cx, req.params.id, actual.estado);
+    if (firmada && !firmada.a_distancia && req.body.sincroniza === true) firmada = null;
+    const antes = firmada && await Firma.contenido(cx, req.params.id, firmada.a_distancia);
     if (datos) {
       const horaIni = datos.hora_inicio || null;
       const horaFin = datos.hora_fin || null;
@@ -715,8 +721,17 @@ router.post('/:id/guardar-completo', auth, async (req, res) => {
           [req.params.id, i+1, d.titulo, riesgoDesvio(d).severidad, d.estado||'pendiente', d.normativa_incumplida||null, d.descripcion||null, d.accion_correctiva||null, d.plazo||null, d.foto_1||null, d.foto_2||null, riesgoDesvio(d).probabilidad, riesgoDesvio(d).severidad_valor, riesgoDesvio(d).puntaje, riesgoDesvio(d).nivel_riesgo, d.peligro_ref ? String(d.peligro_ref).slice(0, 200) : null]);
       }
     }
+    let firmaQuitada = false;
+    if (firmada && (req.body.quitar_firma === true || antes !== await Firma.contenido(cx, req.params.id, firmada.a_distancia))) {
+      if (req.body.quitar_firma !== true) {
+        await cx.query('ROLLBACK');
+        return res.status(423).json({ error: 'La constancia ya está firmada por ' + (firmada.nombre_apellido || 'el cliente'), motivo: firmada.nombre_apellido || 'el cliente' });
+      }
+      await Firma.quitarFirma(cx, req.params.id);
+      firmaQuitada = true;
+    }
     await cx.query('COMMIT');
-    res.json({ ok: true });
+    res.json({ ok: true, ...(firmaQuitada && { firma_quitada: true }) });
   } catch (err) {
     await cx.query('ROLLBACK').catch(() => {});
     console.error('[CONST] guardar-completo error:', err.message);

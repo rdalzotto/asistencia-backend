@@ -5184,6 +5184,7 @@ async function cargarTabVisitas() {
 }
 
 async function cargarVisitasAdmin() {
+  FirmaRemota.pendientes().catch(() => {});
   const desde=document.getElementById('vis-filtro-desde').value;
   const hasta=document.getElementById('vis-filtro-hasta').value;
   const empId=document.getElementById('vis-filtro-empleado').value;
@@ -6296,6 +6297,7 @@ async function guardarRendicion() {
 }
 
 async function cargarMisVisitas() {
+  FirmaRemota.pendientes().catch(() => {});
   const desde=document.getElementById('vis-emp-desde').value;
   const hasta=document.getElementById('vis-emp-hasta').value;
   const cont=document.getElementById('lista-mis-visitas');
@@ -7603,6 +7605,8 @@ function cargarDatosConstanciaExistente(c) {
   if (c.acciones) CONST_STATE.acciones = {...c.acciones};
   if (c.desvios?.length) CONST_STATE.desvios = c.desvios;
   if (c.firmas) c.firmas.forEach(f => { CONST_STATE.firmas[f.tipo] = f; });
+  // Ya estaba finalizada y firmada: un cambio hecho sin señal también exige nueva firma.
+  CONST_STATE.firmaCargada = !!CONST_STATE.firmas.cliente?.firma_svg && !!c.estado && c.estado !== 'borrador';
 }
 
 function cerrarConstancia() {
@@ -7707,7 +7711,7 @@ function pintarListaConstancias() {
   const estados = { borrador: 'Borrador', completada: 'Completada', enviada: 'Enviada' };
   cont.innerHTML = filas.slice(0, 100).map(c => `<div style="border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:8px">
     <div style="display:flex;justify-content:space-between;gap:8px;font-size:13px;font-weight:600"><span>${escHtml(c.numero_informe)} · ${new Date(c.creado_en).toLocaleDateString('es-AR', { timeZone: 'America/Argentina/Buenos_Aires' })}</span><span style="font-size:11px;color:var(--text2)">${escHtml(estados[c.estado] || c.estado)}${c.visita_id ? '' : ' · Espontánea'}</span></div>
-    <div style="font-size:13px;margin:4px 0">${escHtml(lugar(c))}</div>
+    <div style="font-size:13px;margin:4px 0">${escHtml(lugar(c))}</div>${c.firma_pedida ? `<div style="font-size:12px;color:#f5a623;margin-bottom:4px">${c.firma_pedida === 'cambio' ? '✏ El cliente pidió un cambio' : '⏳ Esperando firma del cliente'}</div>` : ''}
     <div style="font-size:12px;color:var(--text2);margin-bottom:8px">👤 ${escHtml((c.nombre || '') + ' ' + (c.apellido || ''))}</div>
     <div style="display:flex;gap:8px"><button class="btn btn-secondary btn-sm" onclick="abrirConstanciaDeLista(${Number(c.id)})">Abrir</button>
     <button class="btn btn-danger btn-sm" onclick="eliminarConstanciaDeLista(${Number(c.id)})">🗑 Eliminar</button></div></div>`).join('')
@@ -7805,7 +7809,8 @@ function actualizarBadgeEstadoConstancia() {
     completada: { txt:'✓ Completada', bg:'rgba(0,230,118,0.2)', color:'var(--green)' },
     enviada:    { txt:'📤 Enviada',   bg:'rgba(0,212,255,0.2)', color:'var(--accent)' },
   };
-  const c = cfg[estado] || cfg.borrador;
+  const espera = estado !== 'enviada' && !CONST_STATE.firmas?.cliente?.firma_svg && CONST_STATE.firmaPedida;
+  const c = espera ? { txt: espera === 'cambio' ? '✏ Pidió un cambio' : '⏳ Esperando firma', bg:'rgba(255,145,0,0.2)', color:'#f5a623' } : cfg[estado] || cfg.borrador;
   badge.textContent = c.txt;
   badge.style.background = c.bg;
   badge.style.color = c.color;
@@ -8633,7 +8638,7 @@ function renderPasoFirmas() {
     const btnStyle = (!firmada && esCliente)
       ? 'class="btn btn-primary" style="width:100%;margin-top:8px"'
       : 'style="background:none;border:1px solid var(--border);color:var(--text2);border-radius:6px;padding:5px 12px;font-size:12px;cursor:pointer;margin-top:8px;width:100%"';
-    const btnText = (!firmada && esCliente) ? '✍ Firmar ahora' : '✏ Actualizar firma';
+    const btnText = (!firmada && esCliente) ? '✍ Firma acá' : '✏ Actualizar firma';
     return `<div data-firma-img="${tipo}" style="margin-bottom:16px;background:var(--bg3);border-radius:8px;padding:14px">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:4px">
         <div style="font-size:13px;font-weight:600">${titulo}</div>${badge}
@@ -9000,8 +9005,10 @@ async function guardarConstanciaActual(mostrarToast=false) {
   try {
     await api('/constancias/'+id+'/guardar-completo', {method:'POST', body:JSON.stringify({
       datos:CONST_STATE.datos, selecciones:CONST_STATE.selecciones, personal:CONST_STATE.personal,
-      equipos:CONST_STATE.equipos, acciones:CONST_STATE.acciones, desvios:CONST_STATE.desvios
+      equipos:CONST_STATE.equipos, acciones:CONST_STATE.acciones, desvios:CONST_STATE.desvios,
+      ...(CONST_STATE.quitarFirma && { quitar_firma: true })
     })});
+    CONST_STATE.quitarFirma = false;
     // Limpiar respaldo local si existía
     await ARStorage.del('constancia_pendiente_sync_'+id);
     if (mostrarToast) toast('Guardado ✓','success',1500);
@@ -9012,12 +9019,14 @@ async function guardarConstanciaActual(mostrarToast=false) {
       if (mostrarToast) toast('Esta constancia fue eliminada por el administrador', 'error', 5000);
       return;
     }
+    // Ya firmada por el cliente (30/12/2026): el cambio no se guarda sin pedir la firma de nuevo.
+    if (e?.status === 423) { FirmaRemota.cambioRechazado(e.motivo); throw e; }
     // Guardar localmente como respaldo — se sincroniza al reconectarse
     await ARStorage.set('constancia_pendiente_sync_'+id, {
       constanciaId: id, visitaId: CONST_STATE.visitaId,
       datos:CONST_STATE.datos, selecciones:CONST_STATE.selecciones, personal:CONST_STATE.personal,
       equipos:CONST_STATE.equipos, acciones:CONST_STATE.acciones, desvios:CONST_STATE.desvios,
-      firmas:CONST_STATE.firmas, destinoId:CONST_STATE._firmaDestinoId || null
+      firmas:CONST_STATE.firmas, destinoId:CONST_STATE._firmaDestinoId || null, quitarFirma:CONST_STATE.quitarFirma || false, firmaCargada:CONST_STATE.firmaCargada || false
     });
     if (mostrarToast) toast('Sin conexión — guardado localmente 📴','info');
   }
@@ -9688,6 +9697,29 @@ async function confirmarEnvioProgramado() {
   } catch (e) { toast('No se pudo programar el envío: ' + e.message, 'error'); }
 }
 
+// Carga una constancia sin mostrarla, para armar su PDF, y deja todo como estaba.
+async function conConstanciaEnSegundoPlano(id, fn) {
+  window._enviandoProgramadas = true;
+  const previo = CONST_STATE;
+  const header = document.getElementById('const-header-numero');
+  const headerPrevio = header ? header.textContent : '';
+  try {
+    CONST_STATE = {constanciaId:id,visitaId:null,pasoActual:0,datos:{},selecciones:{tipo_visita:[],frente_trabajo:[],actividad:[],normativa:[]},personal:[],equipos:[],acciones:{verificaciones:'',indicaciones:'',charla:'',documentacion:''},desvios:[],firmas:{},itemsMenu:{},offline:false,pendienteSync:false};
+    const c = await api('/constancias/' + id);
+    // Los textos de las listas (tipo de visita, frentes, actividades,
+    // normativa) salen de los ítems: sin ellos esas secciones del PDF
+    // quedaban vacías (prueba del 26/11/2026).
+    try { CONST_STATE.itemsMenu = await api('/constancias/items'); }
+    catch { CONST_STATE.itemsMenu = (await ARStorage.get('cache_constancia_items').catch(() => null)) || {}; }
+    if (header) header.textContent = c.numero_informe || '';
+    return await fn(c);
+  } finally {
+    CONST_STATE = previo;
+    if (header) header.textContent = headerPrevio;
+    window._enviandoProgramadas = false;
+  }
+}
+
 async function enviarConstanciasProgramadas() {
   if (window._enviandoProgramadas || !navigator.onLine) return;
   // No se arma un PDF en segundo plano mientras hay una constancia abierta: se reintenta después.
@@ -9695,56 +9727,40 @@ async function enviarConstanciasProgramadas() {
   let claves = [];
   try { claves = await ARStorage.keys('constancia_envio_pendiente_'); } catch { return; }
   if (!claves.length) return;
-  window._enviandoProgramadas = true;
-  const previo = CONST_STATE;
-  const header = document.getElementById('const-header-numero');
-  const headerPrevio = header ? header.textContent : '';
-  try {
-    for (const clave of claves) {
-      const p = await ARStorage.get(clave).catch(() => null);
-      if (!p) { await ARStorage.del(clave).catch(() => {}); continue; }
-      if (String(p.constanciaId).startsWith('offline_')) continue; // todavía no se subió
-      try {
-        CONST_STATE = {constanciaId:p.constanciaId,visitaId:null,pasoActual:0,datos:{},selecciones:{tipo_visita:[],frente_trabajo:[],actividad:[],normativa:[]},personal:[],equipos:[],acciones:{verificaciones:'',indicaciones:'',charla:'',documentacion:''},desvios:[],firmas:{},itemsMenu:{},offline:false,pendienteSync:false};
-        const c = await api('/constancias/' + p.constanciaId);
-        if (c.estado === 'enviada') { await ARStorage.del(clave); continue; }
-        // Los textos de las listas (tipo de visita, frentes, actividades,
-        // normativa) salen de los ítems: sin ellos esas secciones del PDF
-        // quedaban vacías (prueba del 26/11/2026).
-        try { CONST_STATE.itemsMenu = await api('/constancias/items'); }
-        catch { CONST_STATE.itemsMenu = (await ARStorage.get('cache_constancia_items').catch(() => null)) || {}; }
-        if (header) header.textContent = c.numero_informe || '';
-        const { pdf, nombre, numero } = await generarPDFConstancia();
-        const pdfBase64 = pdf.output('datauristring').split(',')[1];
-        const res = await fetch('/api/email/enviar', {
-          method: 'POST',
-          headers: { 'Authorization': 'Bearer ' + STATE.token, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            pdfBase64, nombreArchivo: nombre, destinatarios: p.destinatarios,
-            asunto: 'Constancia de visita — ' + numero,
-            cuerpoHtml: '<p>' + escHtml(p.mensaje || 'Estimado/a, adjunto la constancia de visita correspondiente.') + '</p>',
-            tipo: 'constancia', referenciaId: p.constanciaId,
-          }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || ('el servidor respondió ' + res.status));
-        await guardarPdfFinalConstancia(pdfBase64, 'EMAIL', p.destinatarios);
-        await marcarConstanciaEnviada();
-        await ARStorage.del(clave);
-        toast('Constancia ' + numero + ' enviada a ' + p.destinatarios.join(', ') + ' ✓', 'success', 8000);
-      } catch (e) {
-        if (esErrorDeConexion(e)) return;
-        if (e.status === 410) { await ARStorage.del(clave); continue; } // eliminada
-        p.intentos = (p.intentos || 0) + 1;
-        await ARStorage.set(clave, p).catch(() => {});
-        console.error('[envío programado]', clave, e);
-        if (p.intentos <= 3) toast('⚠ No se pudo enviar la constancia programada: ' + e.message + '. Se reintenta; si sigue, avisá al administrador.', 'error', 9000);
-      }
+  for (const clave of claves) {
+    const p = await ARStorage.get(clave).catch(() => null);
+    if (!p) { await ARStorage.del(clave).catch(() => {}); continue; }
+    if (String(p.constanciaId).startsWith('offline_')) continue; // todavía no se subió
+    try {
+      await conConstanciaEnSegundoPlano(p.constanciaId, async (c) => {
+      if (c.estado === 'enviada') { await ARStorage.del(clave); return; }
+      const { pdf, nombre, numero } = await generarPDFConstancia();
+      const pdfBase64 = pdf.output('datauristring').split(',')[1];
+      const res = await fetch('/api/email/enviar', {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + STATE.token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pdfBase64, nombreArchivo: nombre, destinatarios: p.destinatarios,
+          asunto: 'Constancia de visita — ' + numero,
+          cuerpoHtml: '<p>' + escHtml(p.mensaje || 'Estimado/a, adjunto la constancia de visita correspondiente.') + '</p>',
+          tipo: 'constancia', referenciaId: p.constanciaId,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || ('el servidor respondió ' + res.status));
+      await guardarPdfFinalConstancia(pdfBase64, 'EMAIL', p.destinatarios);
+      await marcarConstanciaEnviada();
+      await ARStorage.del(clave);
+      toast('Constancia ' + numero + ' enviada a ' + p.destinatarios.join(', ') + ' ✓', 'success', 8000);
+      });
+    } catch (e) {
+      if (esErrorDeConexion(e)) return;
+      if (e.status === 410) { await ARStorage.del(clave); continue; } // eliminada
+      p.intentos = (p.intentos || 0) + 1;
+      await ARStorage.set(clave, p).catch(() => {});
+      console.error('[envío programado]', clave, e);
+      if (p.intentos <= 3) toast('⚠ No se pudo enviar la constancia programada: ' + e.message + '. Se reintenta; si sigue, avisá al administrador.', 'error', 9000);
     }
-  } finally {
-    CONST_STATE = previo;
-    if (header) header.textContent = headerPrevio;
-    window._enviandoProgramadas = false;
   }
 }
 
@@ -10015,7 +10031,7 @@ function generarHTMLConstancia() {
 // conexión se deja en la cola y se avisa, en vez de tragarlo en silencio.
 async function enviarFirmasConstancia(constanciaId, firmas, destinoId) {
   for (const [tipo, f] of Object.entries(firmas || {})) {
-    if (!f?.firma_svg) continue;
+    if (!f?.firma_svg || f.a_distancia) continue; // la firma a distancia ya está en el servidor
     const body = { tipo, nombre_apellido: f.nombre_apellido, cargo: f.cargo, matricula: f.matricula, firma_svg: f.firma_svg };
     if (tipo === 'cliente') { body.dni = f.dni || null; body.destino_id = destinoId || null; }
     await api('/constancias/'+constanciaId+'/firmas', {method:'POST', body:JSON.stringify(body)});
@@ -10027,7 +10043,7 @@ async function sincronizarConstanciasPendientes() {
   if (_sincronizandoConstancias) return;
   _sincronizandoConstancias = true;
   let ok = 0, fallidas = 0;
-  const payload = st => JSON.stringify({datos:st.datos,selecciones:st.selecciones,personal:st.personal,equipos:st.equipos,acciones:st.acciones,desvios:st.desvios});
+  const payload = st => JSON.stringify({datos:st.datos,selecciones:st.selecciones,personal:st.personal,equipos:st.equipos,acciones:st.acciones,desvios:st.desvios, sincroniza:!st.firmaCargada, ...(st.quitarFirma && { quitar_firma: true })});
   try {
     for (const key of await ARStorage.keys('constancia_pendiente_offline_')) {
       try {
@@ -10045,6 +10061,7 @@ async function sincronizarConstanciasPendientes() {
         await api('/constancias/'+id+'/guardar-completo', {method:'POST', body:payload(st)});
         await enviarFirmasConstancia(id, st.firmas, st._firmaDestinoId);
         await ARStorage.del(key);
+        await FirmaRemota.pasarId(st.constanciaId, id);
         // Envío programado sin señal: ahora que tiene número, pasa al ID real.
         try {
           const envio = await ARStorage.get('constancia_envio_pendiente_' + st.constanciaId);
@@ -10066,7 +10083,12 @@ async function sincronizarConstanciasPendientes() {
         await enviarFirmasConstancia(st.constanciaId, st.firmas, st.destinoId);
         await ARStorage.del(key);
         ok++;
-      } catch(e) { if (esErrorDeConexion(e)) return; if (e.status === 410) { await ARStorage.del(key); continue; } fallidas++; console.error('[sync constancia]', key, e); }
+      } catch(e) { if (esErrorDeConexion(e)) return; if (e.status === 410) { await ARStorage.del(key); continue; } if (e.status === 423) {
+        // La firmaron a distancia mientras acá había cambios sin subir: decide el técnico.
+        const st = await ARStorage.get(key), abierta = String(CONST_STATE?.constanciaId) === String(st.constanciaId);
+        if (!abierta) FirmaRemota.yaFirmada(e.motivo, async () => { await ARStorage.set(key, { ...st, quitarFirma: true, firmas: { ...st.firmas, cliente: null } }); await sincronizarConstanciasPendientes(); }, () => ARStorage.del(key), String(st.datos?.establecimiento_sector || '').split(' — ')[0]);
+        continue;
+      } fallidas++; console.error('[sync constancia]', key, e); }
     }
     for (const key of await ARStorage.keys('constancia_firma_pendiente_')) {
       try {
@@ -10088,6 +10110,7 @@ async function sincronizarTodoPendiente() {
   await procesarReservasPendientes();
   await sincronizarConstanciasPendientes();
   await sincronizarPdfsConstancias();
+  await FirmaRemota.sincronizar().catch(e => console.error('[firma a distancia]', e));
   await enviarConstanciasProgramadas();
   if (typeof procesarVisitasPendientes === 'function') await procesarVisitasPendientes();
   if (window.Planillas) await Planillas.sincronizarPendientes();

@@ -74,7 +74,7 @@
   function mostrar({ us, constancias, empezar, seguir, agregadas = [] }) {
     const { filas, otras } = repartir([...us, ...agregadas], constancias), todas = [...constancias];
     const nombreDe = c => String(c.establecimiento_sector || c.cliente_nombre || '').split(' — ')[0];
-    const renglon = c => boton('c' + todas.indexOf(c), `<b>${escHtml(c.numero_informe || 'Sin número todavía')}</b> <span style="font-size:12px;color:var(--text2)">· ${escHtml(ESTADO[c.estado] || c.estado || '')} · tocá para abrirla</span>${L.resumen(c.lugares) ? `<div style="font-size:12px;color:var(--text2);margin-top:3px">${escHtml(L.resumen(c.lugares))}</div>` : ''}`);
+    const renglon = c => boton('c' + todas.indexOf(c), `<b>${escHtml(c.numero_informe || 'Sin número todavía')}</b> <span style="font-size:12px;color:var(--text2)">· ${escHtml(c.firma_pedida ? (c.firma_pedida === 'cambio' ? '✏ Pidió un cambio' : '⏳ Esperando firma del cliente') : ESTADO[c.estado] || c.estado || '')} · tocá para abrirla</span>${L.resumen(c.lugares) ? `<div style="font-size:12px;color:var(--text2);margin-top:3px">${escHtml(L.resumen(c.lugares))}</div>` : ''}`);
     const hechas = filas.filter(f => f.constancias.length).length;
     document.getElementById('modal-constancias-visita')?.remove();
     const d = document.createElement('div');
