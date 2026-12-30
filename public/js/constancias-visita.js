@@ -70,8 +70,10 @@
   const boton = (clave, h, destacado) => `<button type="button" data-k="${clave}" style="display:block;width:100%;text-align:left;background:${destacado ? 'rgba(0,212,255,.12)' : 'var(--bg3)'};border:1px solid ${destacado ? 'var(--accent)' : 'var(--border)'};border-radius:10px;padding:12px;margin-top:6px;color:var(--text);cursor:pointer;font-family:var(--font);font-size:14px">${h}</button>`;
 
   // empezar(unidad, nueva, copiarDe) y seguir(constancia, unidad) abren la constancia.
-  function mostrar({ us, constancias, empezar, seguir }) {
-    const { filas, otras } = repartir(us, constancias), todas = [...constancias];
+  // agregadas: empresas sumadas en la lista que no estaban en la programación.
+  function mostrar({ us, constancias, empezar, seguir, agregadas = [] }) {
+    const { filas, otras } = repartir([...us, ...agregadas], constancias), todas = [...constancias];
+    const nombreDe = c => String(c.establecimiento_sector || c.cliente_nombre || '').split(' — ')[0];
     const renglon = c => boton('c' + todas.indexOf(c), `<b>${escHtml(c.numero_informe || 'Sin número todavía')}</b> <span style="font-size:12px;color:var(--text2)">· ${escHtml(ESTADO[c.estado] || c.estado || '')} · tocá para abrirla</span>${L.resumen(c.lugares) ? `<div style="font-size:12px;color:var(--text2);margin-top:3px">${escHtml(L.resumen(c.lugares))}</div>` : ''}`);
     const hechas = filas.filter(f => f.constancias.length).length;
     document.getElementById('modal-constancias-visita')?.remove();
@@ -86,18 +88,49 @@
         ${f.sector || f.via ? `<div style="font-size:13px;color:var(--text2)">${escHtml([f.sector, f.via ? 'en la vía pública' : ''].filter(Boolean).join(' · '))}</div>` : ''}
         ${f.constancias.map(renglon).join('')}
         ${f.constancias.length ? `<button type="button" data-k="n${i}" style="background:none;border:none;color:var(--accent);padding:10px 0 0;cursor:pointer;font-family:var(--font);font-size:13px">+ Otra para ${escHtml(f.sector || f.nombre)} (otro sector o cuadrilla)</button>` : boton('n' + i, '<b>📋 Hacer la constancia</b>', true)
-          + todas.slice(0, 4).map((c, j) => boton(`p${i}-${j}`, `Misma actividad: copiar de ${escHtml(c.numero_informe || 'la guardada en este equipo')}<div style="font-size:12px;color:var(--text2);margin-top:3px">${escHtml(String(c.establecimiento_sector || c.cliente_nombre || '').split(' — ')[0])} · la firma y los lugares se cargan aparte</div>`)).join('')}</div>`).join('')}
-      ${otras.length ? `<div style="font-size:13px;color:var(--text2);margin-top:14px">Otras constancias de la visita</div>${otras.map(renglon).join('')}` : ''}
+          + todas.slice(0, 4).map((c, j) => boton(`p${i}-${j}`, `Misma actividad: copiar de ${escHtml(c.numero_informe || 'la guardada en este equipo')}<div style="font-size:12px;color:var(--text2);margin-top:3px">${escHtml(nombreDe(c))} · la firma y los lugares se cargan aparte</div>`)).join('')}</div>`).join('')}
+      ${otras.length ? `<div style="font-size:13px;color:var(--text2);margin-top:14px">Otras constancias de la visita</div>${otras.map(c => `<div style="font-size:14px;font-weight:700;margin-top:8px">🏭 ${escHtml(nombreDe(c))}</div>${renglon(c)}`).join('')}` : ''}
+      <button type="button" data-k="otra" style="background:none;border:none;color:var(--accent);padding:12px 0 0;cursor:pointer;font-family:var(--font);font-size:14px">+ Otra empresa que funciona en el mismo lugar</button>
       <button type="button" class="btn btn-secondary" data-k="cerrar" style="width:100%;margin-top:14px">Volver</button></div>`;
     d.onclick = e => {
       const k = e.target.closest('[data-k]')?.dataset.k;
       if (!k) return;
       d.remove();
-      if (k[0] === 'n') { const u = filas[Number(k.slice(1))]; empezar(u, constancias.length > 0 || filas.length > 1); }
+      if (k === 'otra') elegirEmpresa(u => mostrar({ us, constancias, empezar, seguir, agregadas: u ? [...agregadas, u] : agregadas }), filas);
+      else if (k[0] === 'n') { const u = filas[Number(k.slice(1))]; empezar(u, constancias.length > 0 || filas.length > 1); }
       else if (k[0] === 'p') { const [i, j] = k.slice(1).split('-').map(Number); empezar(filas[i], true, todas[j]); }
       else if (k !== 'cerrar') { const c = todas[Number(k.slice(1))]; seguir(c, filas.find(f => f.constancias.includes(c)) || null); }
     };
     document.body.appendChild(d);
+  }
+
+  // Empresa de la lista de destinos que no estaba en la programación.
+  function elegirEmpresa(listo, filas) {
+    const ya = new Set(filas.map(f => igual(f.nombre)));
+    const lista = (_destinosCache || []).filter(x => x.nombre && x.activo !== false && !ya.has(igual(x.nombre))).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+    const d = document.createElement('div');
+    d.id = 'elegir-empresa';
+    d.style.cssText = 'position:fixed;inset:0;z-index:391;background:rgba(0,0,0,.7);display:flex;align-items:center;justify-content:center;padding:12px';
+    d.innerHTML = `<div style="background:var(--bg2);border-radius:16px;padding:20px;width:100%;max-width:460px;max-height:92vh;display:flex;flex-direction:column">
+      <label for="ee-buscar" style="font-size:17px;font-weight:700">¿Qué otra empresa se visitó?</label>
+      <input type="text" id="ee-buscar" placeholder="Buscar por nombre" autocomplete="off" style="width:100%;box-sizing:border-box;margin:12px 0">
+      <div data-lista style="overflow-y:auto;flex:1"></div>
+      <div style="font-size:12px;color:var(--text2);margin-top:10px">Si no está en la lista, primero hay que cargarla.</div>
+      <button type="button" class="btn btn-secondary" data-e="volver" style="width:100%;margin-top:12px">Volver</button></div>`;
+    const pintar = () => {
+      const q = L.sinAcentos(d.querySelector('#ee-buscar').value);
+      d.querySelector('[data-lista]').innerHTML = lista.filter(x => L.sinAcentos(x.nombre).includes(q)).map(x => `<button type="button" data-e="${x.id}" class="btn btn-secondary" style="display:block;width:100%;text-align:left;margin-bottom:6px">${escHtml(x.nombre)}${x.localidad ? `<div style="font-size:12px;color:var(--text2)">${escHtml(x.localidad)}</div>` : ''}</button>`).join('') || '<div style="font-size:13px;color:var(--text2);padding:8px 0">No hay ninguna con ese nombre.</div>';
+    };
+    d.querySelector('#ee-buscar').oninput = pintar;
+    d.onclick = e => {
+      const k = e.target.closest('[data-e]')?.dataset.e;
+      if (!k) return;
+      d.remove();
+      const x = lista.find(y => y.id === Number(k));
+      listo(x ? { nombre: x.nombre, sector: null, via: false, destino: { cliente_nombre: x.nombre, destino_id: x.id, domicilio: x.domicilio || '', localidad: x.localidad || '' } } : null);
+    };
+    document.body.appendChild(d);
+    pintar();
   }
 
   raiz.ConstanciasVisita = { ...publico, mostrar };
