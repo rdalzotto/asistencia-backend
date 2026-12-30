@@ -9233,6 +9233,7 @@ function dejarEnBorrador() {
 // Lo usan el PDF y la vista previa, para que muestren lo mismo.
 async function prepararHojaConstancia() {
   try { await Establecimientos.ponerLogo(); } catch {}
+  CONST_STATE.anchoLogo = await anchoLogoCliente();
   const hojasAnexo = await _hojasParaAnexoCap();
   CONST_STATE.hojasAnexo = hojasAnexo.length;
   const otrosAnexos = await _anexosParaPdf();
@@ -9240,6 +9241,14 @@ async function prepararHojaConstancia() {
   if (window.Planillas) { try { CONST_STATE.resumenChk = await Planillas.resumenParaConstancia(_planillasOpts()); } catch (e) { /* sin planillas */ } }
   CONST_STATE.anexosPdf = otrosAnexos.map(a => ({ titulo: a.titulo, hojas: a.hojas.length }));
   return { hojasAnexo, otrosAnexos };
+}
+// Parte del encabezado para el logo de la empresa: 20 %, o más si es alargado, para que
+// quede tan alto como el de EXIT (30/12/2026, el de Comercio y Desarrollo salía muy chico).
+async function anchoLogoCliente() {
+  if (!CONST_STATE.logoCliente) return 20;
+  const prop = async src => { const m = await _medidasImagen(src); return m?.w && m?.h ? m.w / m.h : 0; };
+  const cliente = await prop(CONST_STATE.logoCliente), exit = await prop(EXIT_LOGO_ACTUAL || EXIT_LOGO_DEFAULT);
+  return cliente && exit ? Math.round(Math.max(20, Math.min(36, 100 * cliente / (cliente + exit)))) : 20;
 }
 function pintarPreviewConstancia() {
   const marco = document.getElementById('preview-iframe');
@@ -10061,7 +10070,7 @@ function generarHTMLConstancia() {
 
     <!-- HEADER: membrete EXIT (80% ancho) + espacio logo cliente (20%) | título centrado debajo -->
     <div style="display:flex;align-items:center;padding:0 0 8px;border-bottom:2px solid #1a6aaa;margin-bottom:10px">
-      <div style="flex:0 0 80%;max-width:80%">
+      <div style="flex:0 0 ${100 - (CONST_STATE.anchoLogo || 20)}%;max-width:${100 - (CONST_STATE.anchoLogo || 20)}%">
         <img data-logo-exit="1" src="" style="width:100%;height:auto;display:block">
       </div>
       <div style="flex:1;border-left:1px solid #d0dae8;padding-left:12px;margin-left:12px;display:flex;align-items:center;justify-content:center;min-height:40px">
