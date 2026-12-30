@@ -30,3 +30,11 @@ test('el informe solo lleva los destinos de su cliente', () => {
   assert.deepStrictEqual(V.propios(dos, 'Cliente Uno / Cliente Dos'), []);
   assert.strictEqual(V.propios([dos[0]], 'Planta Norte').length, 1);
 });
+test('misma actividad con otro cliente: se copia lo que se repite y nada propio', () => {
+  const c = V.copia({ hora_inicio: '08:00:00', establecimiento_sector: 'Cliente Uno', lugares: [{}], firmas: [{ tipo: 'cliente' }], desvios: [{ titulo: 'x' }],
+    selecciones: [{ categoria: 'actividad', item_id: 71 }, { categoria: 'frente_trabajo', item_id: 5, nivel_riesgo: 'ALTO', verificacion: { tareas: [1] } }], acciones: { id: 897, constancia_id: 39, verificaciones: 'Plan' } });
+  assert.deepStrictEqual(c, { datos: { hora_inicio: '08:00:00' }, selecciones: { actividad: [{ item_id: 71, texto_libre: null, normativa_frente: null }], frente_trabajo: [{ item_id: 5, texto_libre: null, normativa_frente: null }] },
+    acciones: { verificaciones: 'Plan', indicaciones: '', charla: '', documentacion: '' } });
+  // La hecha sin señal guarda los datos en otra forma.
+  assert.deepStrictEqual(V.copia({ datos: { hora_fin: '10:00' }, selecciones: { actividad: [{ item_id: 1 }] } }).datos, { hora_fin: '10:00' });
+});

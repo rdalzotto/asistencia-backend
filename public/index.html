@@ -5647,7 +5647,7 @@ async function constanciaDeVisitaPendiente(key) {
     hora_inicio: us.length === 1 ? v.hora_estimada_salida || '' : '', ...extra,
   });
   if (us.length === 1 && !hechas.length) return abrir(us[0]);
-  ConstanciasVisita.mostrar({ us, constancias: hechas, empezar: u => abrir(u), seguir: (c, u) => abrir(u, { retomarOffline: c.key }) });
+  ConstanciasVisita.mostrar({ us, constancias: hechas, empezar: (u, nueva, copiarDe) => abrir(u, { copiarDe }), seguir: (c, u) => abrir(u, { retomarOffline: c.key }) });
 }
 // Constancia hecha sin señal en este equipo, con los datos de la lista.
 const constanciaLocal = (key, st) => ({ key, estado: 'local', establecimiento_sector: st.datos?.establecimiento_sector, lugares: st.datos?.lugares, destino_id: st.datos?.destino_id });
@@ -7425,7 +7425,7 @@ async function abrirConstanciaDeVisita(visitaId, datos) {
   if (us.length <= 1 && !constancias.length) return abrirConstancia(visitaId, us.length ? para(us[0]) : datos);
   ConstanciasVisita.mostrar({
     us, constancias,
-    empezar: (u, nueva) => abrirConstancia(visitaId, { ...para(u), nueva }),
+    empezar: (u, nueva, copiarDe) => abrirConstancia(visitaId, { ...para(u), nueva, copiarDe }),
     seguir: (c, u) => abrirConstancia(visitaId, { ...para(u), ...(c.key ? { retomarOffline: c.key } : { constanciaId: c.id, numeroInforme: c.numero_informe }) }),
   });
 }
@@ -7544,6 +7544,17 @@ async function abrirConstancia(visitaId, visitaDatos) {
     CONST_STATE.constanciaId = 'offline_' + Date.now();
     CONST_STATE.pendienteSync = true;
     toast('Sin conexión — se guardará cuando haya señal', 'info', 4000);
+  }
+  // Misma actividad con otro cliente: se trae lo que se repite (30/12/2026).
+  if (visitaDatos?.copiarDe) {
+    try {
+      const { key, id } = visitaDatos.copiarDe;
+      const c = ConstanciasVisita.copia(key ? await ARStorage.get(key) : await api('/constancias/' + id));
+      Object.assign(CONST_STATE.datos, c.datos);
+      Object.assign(CONST_STATE.selecciones, c.selecciones);
+      Object.assign(CONST_STATE.acciones, c.acciones);
+      toast('Copiado ✓ Revisalo y hacé firmar esta constancia', 'success', 5000);
+    } catch (e) { toast('No se pudo copiar' + (esErrorDeConexion(e) ? ' sin señal' : '') + ': completá los datos de esta constancia', 'error', 6000); }
   }
   try { await Establecimientos.ponerLogo(); } catch {}
   // Cargar firmas guardadas por tipo (tecnico y responsable_exit son independientes)

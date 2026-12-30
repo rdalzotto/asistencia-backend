@@ -47,14 +47,29 @@
     return ds.filter(d => igual(d.cliente_nombre) === cliente(establecimiento));
   }
 
-  const publico = { unidades, repartir, propios, cliente };
+  /**
+   * Lo que se repite cuando se hizo la misma actividad con otro cliente. No se copia
+   * lo que es propio de cada uno: firma, lugares, personal, equipos, desvíos, planillas,
+   * capacitación ni los riesgos evaluados.
+   */
+  function copia(c) {
+    const o = c.datos || c, datos = {}, selecciones = {}, acciones = {};
+    for (const k of ['hora_inicio', 'hora_fin', 'observaciones_generales']) if (o[k]) datos[k] = o[k];
+    const lista = Array.isArray(c.selecciones) ? c.selecciones
+      : Object.entries(c.selecciones || {}).flatMap(([categoria, xs]) => (xs || []).map(x => ({ ...x, categoria })));
+    for (const s of lista) (selecciones[s.categoria] = selecciones[s.categoria] || []).push({ item_id: s.item_id ?? null, texto_libre: s.texto_libre || null, normativa_frente: s.normativa_frente || null });
+    for (const k of ['verificaciones', 'indicaciones', 'charla', 'documentacion']) acciones[k] = c.acciones?.[k] || '';
+    return { datos, selecciones, acciones };
+  }
+
+  const publico = { unidades, repartir, propios, cliente, copia };
   if (typeof module !== 'undefined' && module.exports) { module.exports = publico; return; }
 
   // ── Pantalla ──
   const ESTADO = { borrador: 'Borrador', completada: 'Completada', enviada: 'Enviada', local: 'Guardada en este equipo' };
   const boton = (clave, h, destacado) => `<button type="button" data-k="${clave}" style="display:block;width:100%;text-align:left;background:${destacado ? 'rgba(0,212,255,.12)' : 'var(--bg3)'};border:1px solid ${destacado ? 'var(--accent)' : 'var(--border)'};border-radius:10px;padding:12px;margin-top:6px;color:var(--text);cursor:pointer;font-family:var(--font);font-size:14px">${h}</button>`;
 
-  // empezar(unidad, nueva) y seguir(constancia, unidad) abren la constancia.
+  // empezar(unidad, nueva, copiarDe) y seguir(constancia, unidad) abren la constancia.
   function mostrar({ us, constancias, empezar, seguir }) {
     const { filas, otras } = repartir(us, constancias), todas = [...constancias];
     const renglon = c => boton('c' + todas.indexOf(c), `<b>${escHtml(c.numero_informe || 'Sin número todavía')}</b> <span style="font-size:12px;color:var(--text2)">· ${escHtml(ESTADO[c.estado] || c.estado || '')} · tocá para abrirla</span>${L.resumen(c.lugares) ? `<div style="font-size:12px;color:var(--text2);margin-top:3px">${escHtml(L.resumen(c.lugares))}</div>` : ''}`);
@@ -70,7 +85,8 @@
         <div style="font-size:15px;font-weight:700">${f.via ? '🛣' : '🏭'} ${escHtml(f.nombre)}</div>
         ${f.sector || f.via ? `<div style="font-size:13px;color:var(--text2)">${escHtml([f.sector, f.via ? 'en la vía pública' : ''].filter(Boolean).join(' · '))}</div>` : ''}
         ${f.constancias.map(renglon).join('')}
-        ${f.constancias.length ? `<button type="button" data-k="n${i}" style="background:none;border:none;color:var(--accent);padding:10px 0 0;cursor:pointer;font-family:var(--font);font-size:13px">+ Otra para ${escHtml(f.sector || f.nombre)} (otro sector o cuadrilla)</button>` : boton('n' + i, '<b>📋 Hacer la constancia</b>', true)}</div>`).join('')}
+        ${f.constancias.length ? `<button type="button" data-k="n${i}" style="background:none;border:none;color:var(--accent);padding:10px 0 0;cursor:pointer;font-family:var(--font);font-size:13px">+ Otra para ${escHtml(f.sector || f.nombre)} (otro sector o cuadrilla)</button>` : boton('n' + i, '<b>📋 Hacer la constancia</b>', true)
+          + todas.slice(0, 4).map((c, j) => boton(`p${i}-${j}`, `Misma actividad: copiar de ${escHtml(c.numero_informe || 'la guardada en este equipo')}<div style="font-size:12px;color:var(--text2);margin-top:3px">${escHtml(String(c.establecimiento_sector || c.cliente_nombre || '').split(' — ')[0])} · la firma y los lugares se cargan aparte</div>`)).join('')}</div>`).join('')}
       ${otras.length ? `<div style="font-size:13px;color:var(--text2);margin-top:14px">Otras constancias de la visita</div>${otras.map(renglon).join('')}` : ''}
       <button type="button" class="btn btn-secondary" data-k="cerrar" style="width:100%;margin-top:14px">Volver</button></div>`;
     d.onclick = e => {
@@ -78,6 +94,7 @@
       if (!k) return;
       d.remove();
       if (k[0] === 'n') { const u = filas[Number(k.slice(1))]; empezar(u, constancias.length > 0 || filas.length > 1); }
+      else if (k[0] === 'p') { const [i, j] = k.slice(1).split('-').map(Number); empezar(filas[i], true, todas[j]); }
       else if (k !== 'cerrar') { const c = todas[Number(k.slice(1))]; seguir(c, filas.find(f => f.constancias.includes(c)) || null); }
     };
     document.body.appendChild(d);
