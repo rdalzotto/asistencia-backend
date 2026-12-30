@@ -10,15 +10,15 @@
 //    PDF de la misma constancia es una versión nueva.
 // 3. Lo que no llegó se reintenta cada 15 minutos y en cada envío nuevo.
 //
-// A qué empresa va: el establecimiento del CRM del destino de la visita; en
-// una constancia espontánea, el destino del listado cuyo nombre coincide con
-// el lugar escrito. Si no hay coincidencia, va a "Constancias sin empresa" del
-// CRM con el lugar escrito, y la oficina la asigna.
+// A qué empresa va: la de esa constancia (services/destinoConstancia.js), aunque
+// la visita sea a varios clientes. Si no se reconoce, va a "Constancias sin
+// empresa" del CRM con el lugar escrito, y la oficina la asigna.
 
 const crypto = require('crypto');
 const db = require('../db');
 const crm = require('./crmService');
 const Lugares = require('../../public/js/lugares.js');
+const { UNIR_DESTINO } = require('./destinoConstancia');
 
 let tablaLista = null;
 function asegurarTabla() {
@@ -70,26 +70,13 @@ async function lugarDe(constanciaId, empleadorId) {
     `SELECT c.numero_informe, c.establecimiento_sector, to_jsonb(c)->'lugares' AS lugares,
             to_char(c.creado_en AT TIME ZONE 'America/Argentina/Buenos_Aires', 'YYYY-MM-DD') AS fecha,
             trim(coalesce(e.nombre, '') || ' ' || coalesce(e.apellido, '')) AS tecnico,
-            (SELECT d.crm_establecimiento_id FROM public.visita_destinos vd
-               JOIN public.destinos_externos d ON d.empleador_id = c.empleador_id AND lower(trim(d.nombre)) = lower(trim(vd.cliente_nombre))
-              WHERE vd.visita_id = c.visita_id AND d.crm_establecimiento_id IS NOT NULL ORDER BY vd.orden, d.id LIMIT 1) AS crm_de_visita
-       FROM public.constancias c JOIN public.empleados e ON e.id = c.empleado_id
+            d.crm_establecimiento_id AS crm
+       FROM public.constancias c JOIN public.empleados e ON e.id = c.empleado_id${UNIR_DESTINO}
       WHERE c.id = $1 AND c.empleador_id = $2`,
     [constanciaId, empleadorId]
   );
   if (!c) return null;
-  let crmId = c.crm_de_visita || null;
-  if (!crmId && c.establecimiento_sector) {
-    // Espontánea: "Nombre del destino — dirección, localidad".
-    const nombre = c.establecimiento_sector.split(' — ')[0].trim();
-    const { rows } = await db.query(
-      `SELECT crm_establecimiento_id FROM public.destinos_externos
-        WHERE empleador_id = $1 AND crm_establecimiento_id IS NOT NULL AND lower(trim(nombre)) = lower($2)`,
-      [empleadorId, nombre]
-    );
-    if (rows.length === 1) crmId = rows[0].crm_establecimiento_id;
-  }
-  return { ...c, crmId };
+  return { ...c, crmId: c.crm || null };
 }
 
 let enviando = null;

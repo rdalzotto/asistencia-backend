@@ -1,5 +1,6 @@
 const router = require('express').Router();
 const constanciaPdf = require('../services/constanciaPdf');
+const { UNIR_DESTINO } = require('../services/destinoConstancia');
 
 const db = require('../db');
 const { auth, soloAdmin } = require('../middleware/auth');
@@ -29,6 +30,8 @@ for (const sql of [
   // origen_ref: identificador de la tablet, para no duplicar si se corta la señal.
   'ALTER TABLE public.constancias ADD COLUMN IF NOT EXISTS lugares JSONB',
   'ALTER TABLE public.constancias ADD COLUMN IF NOT EXISTS origen_ref TEXT',
+  // Cliente de esta constancia, cuando la visita es a varios (30/12/2026).
+  'ALTER TABLE public.constancias ADD COLUMN IF NOT EXISTS destino_id INTEGER',
   'ALTER TABLE public.destinos_externos ADD COLUMN IF NOT EXISTS sectores JSONB',
   // Vehículos del cliente, por número interno (28/12/2026).
   'ALTER TABLE public.destinos_externos ADD COLUMN IF NOT EXISTS moviles JSONB',
@@ -349,16 +352,11 @@ router.get('/', auth, async (req, res) => {
   if (estado) { params.push(estado); where += ` AND c.estado = $${params.length}`; }
   try {
     const { rows } = await db.query(`
-      SELECT c.*, e.nombre, e.apellido, v.fecha as visita_fecha, d.nombre as cliente_nombre, d.logo_url as cliente_logo_url
+      SELECT c.*, e.nombre, e.apellido, v.fecha as visita_fecha, COALESCE(d.id, c.destino_id) as destino_id, d.nombre as cliente_nombre, d.logo_url as cliente_logo_url
       FROM public.constancias c
       JOIN public.empleados e ON e.id = c.empleado_id
       LEFT JOIN public.visitas v ON v.id = c.visita_id
-      LEFT JOIN public.visita_destinos vd ON vd.visita_id = v.id AND vd.orden = 1
-      LEFT JOIN LATERAL (
-        SELECT dx.id, dx.nombre, dx.logo_url FROM public.destinos_externos dx
-         WHERE dx.empleador_id = c.empleador_id AND lower(trim(dx.nombre)) = lower(trim(vd.cliente_nombre))
-         ORDER BY dx.id LIMIT 1
-      ) d ON true
+      ${UNIR_DESTINO}
       ${where} ORDER BY c.creado_en DESC
     `, params);
     res.json(rows);
@@ -372,16 +370,11 @@ router.get('/:id', auth, async (req, res) => {
   try {
     const { rows: [c] } = await db.query(`
       SELECT c.*, e.nombre, e.apellido, e.legajo, v.fecha as visita_fecha, v.origen as visita_origen,
-             d.id as destino_id, d.nombre as cliente_nombre, d.logo_url as cliente_logo_url
+             COALESCE(d.id, c.destino_id) as destino_id, d.nombre as cliente_nombre, d.logo_url as cliente_logo_url
       FROM public.constancias c
       JOIN public.empleados e ON e.id = c.empleado_id
       LEFT JOIN public.visitas v ON v.id = c.visita_id
-      LEFT JOIN public.visita_destinos vd ON vd.visita_id = v.id AND vd.orden = 1
-      LEFT JOIN LATERAL (
-        SELECT dx.id, dx.nombre, dx.logo_url FROM public.destinos_externos dx
-         WHERE dx.empleador_id = c.empleador_id AND lower(trim(dx.nombre)) = lower(trim(vd.cliente_nombre))
-         ORDER BY dx.id LIMIT 1
-      ) d ON true
+      ${UNIR_DESTINO}
       WHERE c.id = $1 AND c.empleador_id = $2
     `, [req.params.id, req.user.empleadorId]);
     if (!c) return res.status(404).json({ error: 'No encontrada' });
@@ -652,6 +645,9 @@ router.post('/:id/guardar-completo', auth, async (req, res) => {
       if (datos.capacitacion && typeof datos.capacitacion === 'object') {
         const cap = JSON.stringify(datos.capacitacion);
         if (cap.length <= 5000) await cx.query(`UPDATE public.constancias SET capacitacion=$1 WHERE id=$2 AND empleador_id=$3`, [cap, req.params.id, req.user.empleadorId]);
+      }
+      if (Number.isInteger(datos.destino_id)) {
+        await cx.query('UPDATE public.constancias SET destino_id = $1 WHERE id = $2 AND empleador_id = $3 AND EXISTS (SELECT 1 FROM public.destinos_externos x WHERE x.id = $1 AND x.empleador_id = $3)', [datos.destino_id, req.params.id, req.user.empleadorId]);
       }
       if (Array.isArray(datos.lugares)) {
         const lugares = Lugares.limpiar(datos.lugares);

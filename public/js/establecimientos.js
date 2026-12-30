@@ -29,7 +29,10 @@
   // Las visitas guardan el nombre del destino, no su número: se completa por el nombre.
   const completar = destinos => (destinos || []).map(d => {
     const i = grupoDeNombre(d.cliente_nombre)?.items.find(x => x.nombre.trim().toLowerCase() === String(d.cliente_nombre).trim().toLowerCase());
-    return i ? { ...d, destino_id: i.id, corto: i.corto } : d;
+    if (i) return { ...d, destino_id: i.id, corto: i.corto };
+    // Cliente de un solo establecimiento: sale de la lista de destinos.
+    const u = (_destinosCache || []).find(x => String(x.nombre || '').trim().toLowerCase() === String(d.cliente_nombre).trim().toLowerCase());
+    return u ? { ...d, destino_id: u.id } : d;
   });
   // Clientes que coinciden con lo escrito, para ofrecer el menú en el buscador.
   function buscar(q) {
@@ -268,24 +271,6 @@
     abrir(g, null, lugares => Lugares.sumar(lugares));
   }
 
-  // Visita programada con varios lugares: una constancia por cada uno, porque cada
-  // informe va a su responsable. Se elige con cuál se empieza.
-  function elegirLugar(lugares) {
-    return new Promise(ok => {
-      const d = capa('elegir-lugar', 900);
-      d.innerHTML = `<div style="background:var(--bg2);border-radius:16px;padding:20px;width:100%;max-width:460px;max-height:90vh;overflow-y:auto">
-        <div style="font-size:16px;font-weight:700">¿Cuál estás visitando ahora?</div>
-        <div style="font-size:12px;color:var(--text2);margin:4px 0 14px">Conviene una constancia por cada uno: así cada responsable recibe la suya. Para los demás, volvé a la visita y elegí «Nueva».</div>
-        ${lugares.map((l, k) => `<button type="button" class="btn btn-secondary" data-k="${k}" style="width:100%;margin-bottom:8px;text-align:left">${l.tipo === 'via_publica' ? '🛣' : '🏭'} ${esc(L.resumen([l]))}</button>`).join('')}
-        <button type="button" data-k="todos" style="width:100%;background:none;border:none;color:var(--text2);padding:10px;cursor:pointer;font-family:var(--font)">Todos en una sola constancia</button></div>`;
-      d.onclick = e => {
-        const k = e.target.closest('[data-k]')?.dataset.k;
-        if (k === undefined) return;
-        d.remove(); ok(k === 'todos' ? lugares : [lugares[Number(k)]]);
-      };
-    });
-  }
-
   // Logo del cliente para la constancia abierta: el del establecimiento o, si no
   // tiene, el de otro del mismo cliente. Sale de la copia del dispositivo, sin señal.
   async function ponerLogo() {
@@ -307,5 +292,5 @@
   const htmlResponsables = lista => lista.length ? `<div style="margin-bottom:16px"><div style="font-size:12px;color:var(--text2);font-weight:600;margin-bottom:8px;text-transform:uppercase">Responsables de los sectores visitados</div>
     ${lista.map(r => `<div style="background:var(--bg3);border-radius:8px;padding:8px 12px;margin-bottom:6px;font-size:13px"><b>${esc(r.sector)}</b>: ${r.nombre ? esc(r.nombre) + (r.emails.length ? '' : ' <span style="color:var(--orange)">(sin correo cargado)</span>') : '<span style="color:var(--orange)">sin responsable asignado</span>'}</div>`).join('')}</div>` : '';
 
-  global.Establecimientos = { ponerLogo, elegirLugar, responsables, htmlResponsables, cargar, grupos: () => _grupos, grupoDe, grupoDeNombre, completar, paraEspontanea, limpiarEspontanea, lugaresEspontanea, paraVisita, paraConstancia, filasBuscador, abrir };
+  global.Establecimientos = { ponerLogo, responsables, htmlResponsables, cargar, grupos: () => _grupos, grupoDe, grupoDeNombre, completar, paraEspontanea, limpiarEspontanea, lugaresEspontanea, paraVisita, paraConstancia, filasBuscador, abrir };
 })(window);

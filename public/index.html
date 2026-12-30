@@ -18,6 +18,7 @@
 <script src="js/ar-storage.js"></script>
 <script src="js/riesgo5x5.js"></script>
 <script src="js/lugares.js"></script>
+<script src="js/constancias-visita.js"></script>
 <script src="js/establecimientos.js"></script>
 <script src="js/moviles.js"></script>
 <script src="js/informes-externos.js"></script>
@@ -5427,7 +5428,7 @@ function renderTarjetaVisita(v, esAdmin) {
       ${puedeSuspender?'<button class="btn btn-sm btn-warning" onclick="abrirSuspenderVisita('+v.id+')">⏸ Suspender</button>':''}
       ${puedeEditarOEliminar?'<button class="btn btn-sm btn-secondary" onclick="editarVisita('+v.id+')">✏ Editar</button>':''}
       ${v.estado==='programada'?'<button class="btn btn-sm btn-danger" onclick="eliminarVisitaProgramada('+v.id+')">🗑 Eliminar</button>':''}
-      ${puedeConstancia?'<button class="btn btn-sm" style="background:rgba(0,212,255,0.15);color:var(--accent);border:1px solid rgba(0,212,255,0.3)" onclick="abrirConstanciaDeVisita('+v.id+','+JSON.stringify({destinos:v.destinos||[],hora_estimada_salida:v.hora_estimada_salida||null,emp_nombre:v.emp_nombre||'',emp_apellido:v.emp_apellido||''}).replace(/"/g,'&quot;')+')">📋 Constancia</button>':(!esAdmin&&['en_curso','completada'].includes(v.estado)&&!dentroDeVentana?'<span style="font-size:11px;color:var(--text3);background:rgba(0,0,0,0.12);padding:3px 8px;border-radius:6px" title="Período de edición cerrado — contactar al administrador">📋 Constancia bloqueada</span>':'')}
+      ${puedeConstancia?'<button class="btn btn-sm" style="background:rgba(0,212,255,0.15);color:var(--accent);border:1px solid rgba(0,212,255,0.3)" onclick="abrirConstanciaDeVisita('+v.id+','+JSON.stringify({destinos:v.destinos||[],hora_estimada_salida:v.hora_estimada_salida||null,emp_nombre:v.emp_nombre||'',emp_apellido:v.emp_apellido||''}).replace(/"/g,'&quot;')+')">📋 '+(destinos.length>1?'Constancias':'Constancia')+'</button>':(!esAdmin&&['en_curso','completada'].includes(v.estado)&&!dentroDeVentana?'<span style="font-size:11px;color:var(--text3);background:rgba(0,0,0,0.12);padding:3px 8px;border-radius:6px" title="Período de edición cerrado — contactar al administrador">📋 Constancia bloqueada</span>':'')}
     </div>
   </div>`;
 }
@@ -5631,14 +5632,25 @@ async function htmlVisitasNuevasPendientes() {
 async function constanciaDeVisitaPendiente(key) {
   const p = await ARStorage.get(key);
   const v = p?.cambioLocal?.visita || {};
-  const d0 = (v.destinos || [])[0] || {};
-  await abrirConstancia(null, {
-    espontanea: true,
-    establecimiento: (v.destinos || []).map(d => d.cliente_nombre).filter(Boolean).join(' / '),
-    direccion: d0.domicilio || '', localidad: d0.localidad || '',
-    hora_inicio: v.hora_estimada_salida || '',
+  const hechas = [];
+  for (const k of await ARStorage.keys('constancia_pendiente_offline_')) {
+    const st = await ARStorage.get(k);
+    if (st?.visitaPendiente === key && !st._idServidor) hechas.push(constanciaLocal(k, st));
+  }
+  try { await Establecimientos.cargar(); } catch {}
+  const us = ConstanciasVisita.unidades(Establecimientos.completar(v.destinos));
+  const abrir = (u, extra) => abrirConstancia(null, {
+    espontanea: true, visitaPendiente: key, destino_id: u?.destino.destino_id || null,
+    establecimiento: u?.nombre || '',
+    direccion: u && !u.via ? u.destino.domicilio || '' : '', localidad: u && !u.via ? u.destino.localidad || '' : '',
+    lugares: u ? Lugares.desdeVisita([u.destino]) : null,
+    hora_inicio: us.length === 1 ? v.hora_estimada_salida || '' : '', ...extra,
   });
+  if (us.length === 1 && !hechas.length) return abrir(us[0]);
+  ConstanciasVisita.mostrar({ us, constancias: hechas, empezar: u => abrir(u), seguir: (c, u) => abrir(u, { retomarOffline: c.key }) });
 }
+// Constancia hecha sin señal en este equipo, con los datos de la lista.
+const constanciaLocal = (key, st) => ({ key, estado: 'local', establecimiento_sector: st.datos?.establecimiento_sector, lugares: st.datos?.lugares, destino_id: st.datos?.destino_id });
 
 async function descartarVisitaPendiente(key) {
   if (!confirm('¿Descartar esta visita que no se pudo enviar? No se puede deshacer.')) return;
@@ -7383,46 +7395,39 @@ async function confirmarConstanciaEspontanea() {
   });
 }
 
-// Una visita puede tener varias constancias (24/12/2026): una por lugar o por
-// cuadrilla, porque cada responsable firma la suya. Si ya hay alguna, se elige.
+// Una visita puede ser a varios clientes o sectores (30/12/2026): cada uno tiene su
+// constancia y la firma su responsable. Nunca una sola a nombre de todos.
 async function abrirConstanciaDeVisita(visitaId, datos) {
-  const opciones = [];
+  const constancias = [];
   try {
     for (const key of await ARStorage.keys('constancia_pendiente_offline_')) {
       const st = await ARStorage.get(key);
-      if (Number(st?.visitaId) === Number(visitaId) && !st._idServidor) opciones.push({ numero: 'Sin enviar', lugar: Lugares.resumen(st.datos?.lugares) || st.datos?.establecimiento_sector, estado: 'guardada en este equipo', datos: { ...datos, retomarOffline: key } });
+      if (Number(st?.visitaId) === Number(visitaId) && !st._idServidor) constancias.push(constanciaLocal(key, st));
     }
   } catch {}
   let lista = null;
   try {
     lista = await api('/constancias?visita_id=' + visitaId);
-    try { await ARStorage.set('cache_constancias_visita_' + visitaId, lista.map(({ id, numero_informe, estado, establecimiento_sector, cliente_nombre, lugares }) => ({ id, numero_informe, estado, establecimiento_sector, cliente_nombre, lugares }))); } catch {}
+    try { await ARStorage.set('cache_constancias_visita_' + visitaId, lista.map(({ id, numero_informe, estado, establecimiento_sector, cliente_nombre, lugares, destino_id }) => ({ id, numero_informe, estado, establecimiento_sector, cliente_nombre, lugares, destino_id }))); } catch {}
   } catch {
     // Sin señal: las que este equipo sabe que ya existen.
     try { lista = await ARStorage.get('cache_constancias_visita_' + visitaId); } catch {}
   }
-  try {
-    for (const c of lista || [])
-      opciones.push({ numero: c.numero_informe, lugar: Lugares.resumen(c.lugares) || c.establecimiento_sector || c.cliente_nombre, estado: { borrador: 'Borrador', completada: 'Completada', enviada: 'Enviada' }[c.estado] || c.estado, datos: { ...datos, constanciaId: c.id, numeroInforme: c.numero_informe } });
-  } catch {}
-  if (!opciones.length) return abrirConstancia(visitaId, datos);
-  document.getElementById('modal-constancias-visita')?.remove();
-  const d = document.createElement('div');
-  d.id = 'modal-constancias-visita';
-  d.style.cssText = 'position:fixed;inset:0;z-index:390;background:rgba(0,0,0,.7);display:flex;align-items:center;justify-content:center;padding:16px';
-  d.innerHTML = `<div style="background:var(--bg2);border-radius:16px;padding:20px;width:100%;max-width:480px;max-height:90vh;overflow-y:auto">
-    <div style="font-size:16px;font-weight:700;margin-bottom:12px">📋 Constancias de esta visita</div>
-    ${opciones.map((o, i) => `<button type="button" data-i="${i}" style="display:block;width:100%;text-align:left;background:var(--bg3);border:1px solid var(--border);border-radius:10px;padding:12px;margin-bottom:8px;color:var(--text);cursor:pointer;font-family:var(--font)"><b style="font-size:13px">${escHtml(o.numero || '')}</b> <span style="font-size:12px;color:var(--text2)">· ${escHtml(o.estado)}</span><div style="font-size:13px;margin-top:4px">${escHtml(o.lugar || 'Sin lugar cargado')}</div></button>`).join('')}
-    <button type="button" class="btn btn-primary" data-i="nueva" style="width:100%;margin-top:4px">+ Nueva, para otro lugar o cuadrilla</button>
-    <button type="button" class="btn btn-secondary" data-i="cerrar" style="width:100%;margin-top:8px">Volver</button></div>`;
-  d.onclick = e => {
-    const i = e.target.closest('[data-i]')?.dataset.i;
-    if (i === undefined) return;
-    d.remove();
-    if (i === 'cerrar') return;
-    abrirConstancia(visitaId, i === 'nueva' ? { ...datos, nueva: true } : opciones[Number(i)].datos);
+  constancias.push(...(lista || []));
+  try { await Establecimientos.cargar(); } catch {}
+  const us = ConstanciasVisita.unidades(Establecimientos.completar(datos.destinos));
+  // Con varios, la hora de salida no es la de inicio de cada uno: va la de llegada, si se marcó.
+  const para = u => {
+    const llegada = u?.destino.hora_llegada && new Date(u.destino.hora_llegada);
+    const hora = llegada && !isNaN(llegada) ? llegada.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'America/Argentina/Buenos_Aires' }) : null;
+    return { ...datos, destinos: u ? [u.destino] : [], hora_estimada_salida: us.length > 1 ? hora : datos.hora_estimada_salida };
   };
-  document.body.appendChild(d);
+  if (us.length <= 1 && !constancias.length) return abrirConstancia(visitaId, us.length ? para(us[0]) : datos);
+  ConstanciasVisita.mostrar({
+    us, constancias,
+    empezar: (u, nueva) => abrirConstancia(visitaId, { ...para(u), nueva }),
+    seguir: (c, u) => abrirConstancia(visitaId, { ...para(u), ...(c.key ? { retomarOffline: c.key } : { constanciaId: c.id, numeroInforme: c.numero_informe }) }),
+  });
 }
 
 async function abrirConstancia(visitaId, visitaDatos) {
@@ -7454,13 +7459,12 @@ async function abrirConstancia(visitaId, visitaDatos) {
     if (visitaDatos.hora_inicio) CONST_STATE.datos.hora_inicio = visitaDatos.hora_inicio;
     if (visitaDatos.gps_lat) { CONST_STATE.datos.gps_lat = visitaDatos.gps_lat; CONST_STATE.datos.gps_lng = visitaDatos.gps_lng; }
     if (visitaDatos.lugares && !visitaDatos.constanciaId) CONST_STATE.datos.lugares = visitaDatos.lugares;
+    if (visitaDatos.destino_id) CONST_STATE.destinoId = CONST_STATE.datos.destino_id = visitaDatos.destino_id;
+    if (visitaDatos.visitaPendiente) CONST_STATE.visitaPendiente = visitaDatos.visitaPendiente;
     CONST_STATE.espontanea = true;
   } else if (visitaDatos && visitaDatos.destinos && visitaDatos.destinos.length) {
-    // Establecimiento = nombre del primer destino (y todos si hay varios)
-    const nombresDestinos = [...new Set(visitaDatos.destinos.map(d => d.cliente_nombre).filter(Boolean))];
-    if (nombresDestinos.length) {
-      CONST_STATE.datos.establecimiento_sector = nombresDestinos.join(' / ');
-    }
+    // Un solo cliente por constancia: el elegido en la lista de la visita.
+    CONST_STATE.datos.establecimiento_sector = visitaDatos.destinos[0].cliente_nombre || '';
     // Hora de salida estimada como hora inicio
     if (visitaDatos.hora_estimada_salida) {
       CONST_STATE.datos.hora_inicio = String(visitaDatos.hora_estimada_salida).slice(0,5);
@@ -7469,11 +7473,11 @@ async function abrirConstancia(visitaId, visitaDatos) {
     CONST_STATE.destinosVisita = visitaDatos.destinos;
     // Programada en la vía pública: el lugar se define al llegar, con la ubicación.
     // Los sectores elegidos al programar ya vienen cargados.
-    if (!visitaDatos.constanciaId) { try { await Establecimientos.cargar(); } catch {} const ls = Lugares.desdeVisita(Establecimientos.completar(visitaDatos.destinos)); if (ls.length) CONST_STATE.datos.lugares = ls.length > 1 ? await Establecimientos.elegirLugar(ls) : ls; }
+    if (!visitaDatos.constanciaId) { try { await Establecimientos.cargar(); } catch {} const ls = Lugares.desdeVisita(Establecimientos.completar(visitaDatos.destinos)); if (ls.length) CONST_STATE.datos.lugares = ls; }
     // Guardar destino_id del primer destino y precargar logo si tiene
     const primerDestino = visitaDatos.destinos[0];
     if (primerDestino?.destino_id) {
-      CONST_STATE.destinoId = primerDestino.destino_id;
+      CONST_STATE.destinoId = CONST_STATE.datos.destino_id = primerDestino.destino_id;
       // Intentar cargar logo guardado del destino
       try {
         const dInfo = await api('/constancias/destino-logo/' + primerDestino.destino_id);
@@ -7531,7 +7535,7 @@ async function abrirConstancia(visitaId, visitaDatos) {
     } else if (visitaId) {
       try {
         const k = 'cache_constancias_visita_' + visitaId, previas = (await ARStorage.get(k)) || [];
-        await ARStorage.set(k, [{ id: data.constancia.id, numero_informe: data.constancia.numero_informe, estado: 'borrador', establecimiento_sector: CONST_STATE.datos.establecimiento_sector }, ...previas]);
+        await ARStorage.set(k, [{ id: data.constancia.id, numero_informe: data.constancia.numero_informe, estado: 'borrador', establecimiento_sector: CONST_STATE.datos.establecimiento_sector, lugares: CONST_STATE.datos.lugares, destino_id: CONST_STATE.destinoId }, ...previas]);
       } catch {}
     }
   } catch {
@@ -7578,7 +7582,7 @@ function cargarDatosConstanciaExistente(c) {
   if (Array.isArray(c.lugares)) CONST_STATE.datos.lugares = c.lugares;
   if (c.estado) CONST_STATE.estadoConstancia = c.estado;
   // Guardar destino_id y logo del cliente (vienen del JOIN con destinos_externos)
-  if (c.destino_id) CONST_STATE.destinoId = c.destino_id;
+  if (c.destino_id) CONST_STATE.destinoId = CONST_STATE.datos.destino_id = c.destino_id;
   if (c.cliente_logo_url && !CONST_STATE.logoQuitado && !CONST_STATE.logoCliente) CONST_STATE.logoCliente = c.cliente_logo_url;
   if (c.creado_en) CONST_STATE.fechaConstancia = c.creado_en;
   if (c.selecciones) c.selecciones.forEach(s => { if (!CONST_STATE.selecciones[s.categoria]) CONST_STATE.selecciones[s.categoria]=[]; if (CONST_STATE.selecciones[s.categoria].some(x => x.item_id == s.item_id && (x.texto_libre || null) === (s.texto_libre || null))) return; CONST_STATE.selecciones[s.categoria].push({item_id:s.item_id,texto_libre:s.texto_libre,nivel_riesgo:s.nivel_riesgo,normativa_frente:s.normativa_frente,verificacion:s.verificacion||null}); });
@@ -7834,20 +7838,19 @@ function renderConstanciaPaso() {
 
 function renderPasoDatos() {
   const d=CONST_STATE.datos;
-  const destinos = CONST_STATE.destinosVisita || [];
+  const destinos = ConstanciasVisita.propios(CONST_STATE.destinosVisita, d.establecimiento_sector);
   const sugerencias = destinos.length > 0 ? `
     <div style="margin-bottom:8px">
       <div style="font-size:11px;color:var(--text2);margin-bottom:6px">Destinos de la visita — tocá para usar:</div>
       <div style="display:flex;flex-wrap:wrap;gap:6px">
         ${destinos.map(dest => `<button onclick="usarDestinoEnConstancia('${(dest.cliente_nombre||'').replace(/'/g,"\\'")}','${(dest.domicilio||'').replace(/'/g,"\\'")}','${(dest.localidad||'').replace(/'/g,"\\'")}',this)" style="background:rgba(0,212,255,0.1);border:1px solid rgba(0,212,255,0.3);color:var(--accent);border-radius:20px;padding:4px 12px;font-size:12px;cursor:pointer">📍 ${dest.cliente_nombre}</button>`).join('')}
-        ${destinos.length > 1 ? `<button onclick="usarTodosDestinos()" style="background:rgba(0,230,118,0.1);border:1px solid rgba(0,230,118,0.3);color:var(--green);border-radius:20px;padding:4px 12px;font-size:12px;cursor:pointer">✓ Todos</button>` : ''}
       </div>
     </div>` : '';
   return `<div style="font-size:13px;font-weight:700;color:var(--text2);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:16px">1. Datos de la visita</div>
   <div class="form-group">
     <label>Empresa / Establecimiento</label>
     ${sugerencias}
-    <input type="text" id="ci-sector" value="${d.establecimiento_sector||''}" placeholder="Ej: Planta Norte — Línea de producción" oninput="CONST_STATE.datos.establecimiento_sector=this.value">
+    <input type="text" id="ci-sector" value="${d.establecimiento_sector||''}" placeholder="Ej: Planta Norte — Línea de producción" oninput="CONST_STATE.datos.establecimiento_sector=this.value" onchange="cambiarEmpresaConstancia(this.value)">
   </div>
   <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px"><div class="form-group"><label>Hora inicio</label><input type="time" id="ci-hora-ini" value="${d.hora_inicio||''}"></div><div class="form-group"><label>Hora fin</label><input type="time" id="ci-hora-fin" value="${d.hora_fin||''}"></div></div>
   <div class="form-group"><label>Coordenadas GPS <button onclick="obtenerGPSConstancia()" class="btn btn-secondary btn-sm" style="margin-left:8px;font-size:11px">📍 Obtener</button></label><div id="ci-gps-info" style="font-size:12px;color:${d.gps_lat?'var(--green)':'var(--text3)'}">${d.gps_lat?'✓ Lat: '+d.gps_lat+' / Lng: '+d.gps_lng+(d.gps_precision_m?' (±'+d.gps_precision_m+'m)':''):'No capturado aún'}</div></div>
@@ -8716,15 +8719,17 @@ function usarDestinoEnConstancia(nombre, domicilio, localidad, btn) {
   btn.style.background = 'rgba(0,212,255,0.3)';
 }
 
-function usarTodosDestinos() {
-  const destinos = CONST_STATE.destinosVisita || [];
-  const nombres = destinos.map(d => {
-    const partes = [d.cliente_nombre, d.domicilio, d.localidad].filter(Boolean);
-    return partes.join(' — ');
-  }).join(' / ');
-  const input = document.getElementById('ci-sector');
-  if (input) input.value = nombres;
-  CONST_STATE.datos.establecimiento_sector = nombres;
+// Si se escribe otra empresa de la lista, la constancia pasa a ser de esa: su logo,
+// sus firmantes, sus peligros y su carpeta.
+async function cambiarEmpresaConstancia(texto) {
+  await cargarDestinosCache();
+  const n = ConstanciasVisita.cliente(texto);
+  const d = n && _destinosCache.find(x => String(x.nombre || '').trim().toLowerCase() === n);
+  if (!d || d.id === CONST_STATE.destinoId) return;
+  CONST_STATE.destinoId = CONST_STATE.datos.destino_id = d.id;
+  CONST_STATE.logoCliente = null; CONST_STATE._firmaDestinoId = null; CONST_STATE.destinosVisita = []; // el informe ya no nombra al anterior
+  try { await Establecimientos.ponerLogo(); } catch {}
+  if (CONST_PASOS[CONST_STATE.pasoActual].id === 'datos') { guardarDatosPasoActual(); renderConstanciaPaso(); }
 }
 
 // Textos sugeridos por actividad (se inyectan en acciones.verificaciones al marcar)
@@ -9908,7 +9913,7 @@ function generarHTMLConstancia() {
   // Construir tabla de destinos para datos generales
   const htmlLugares = Lugares.htmlInforme(d.lugares);
   const lugaresConGps = Lugares.limpiar(d.lugares).some(l => l.lat !== null);
-  const destinosVisita = CONST_STATE.destinosVisita || [];
+  const destinosVisita = ConstanciasVisita.propios(CONST_STATE.destinosVisita, d.establecimiento_sector);
   const filaDestinos = destinosVisita.length > 0
     ? destinosVisita.map((dest, i) => {
         const dir = [dest.domicilio, dest.localidad].filter(Boolean).join(', ');

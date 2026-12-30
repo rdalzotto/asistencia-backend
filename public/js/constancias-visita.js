@@ -1,0 +1,87 @@
+// ── UNA CONSTANCIA POR CLIENTE O SECTOR (30/12/2026, pedido de Rogelio) ──────
+// Una visita puede ser a varios clientes o a varios sectores de uno. La programación
+// es una sola, pero cada cliente o sector tiene su constancia: con su nombre, su logo
+// y su firma, sin nombrar a los demás. Al tocar «Constancia» se ven todos y cuáles faltan.
+(function (raiz) {
+  'use strict';
+  const L = typeof module !== 'undefined' && module.exports ? require('./lugares.js') : raiz.Lugares;
+  const igual = s => String(s ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  /** Nombre del cliente en «Nombre — dirección, localidad». */
+  const cliente = texto => igual(String(texto ?? '').split(' — ')[0]);
+
+  /** Renglones de la visita: uno por cliente y, si se eligieron sectores, uno por sector. */
+  function unidades(destinos) {
+    const out = [], vistos = new Set();
+    for (const d of destinos || []) {
+      if (!igual(d.cliente_nombre)) continue;
+      const lugares = L.desdeVisita([d]), sectores = lugares.flatMap(l => l.sectores);
+      for (const s of sectores.length ? sectores : [null]) {
+        const via = L.esViaPublica(d.domicilio), k = [igual(d.cliente_nombre), via, igual(s)].join('|');
+        if (vistos.has(k)) continue;
+        vistos.add(k);
+        out.push({ nombre: d.cliente_nombre, sector: s, via, destino: s ? { ...d, motivo: 'Sectores: ' + s } : d });
+      }
+    }
+    return out;
+  }
+
+  const esDe = (c, u) => (c.destino_id && u.destino.destino_id ? Number(c.destino_id) === Number(u.destino.destino_id) : false)
+    || cliente(c.establecimiento_sector) === igual(u.nombre);
+  /** Cada constancia con su renglón. Las que no se reconocen quedan en «otras». */
+  function repartir(us, constancias) {
+    const filas = us.map(u => ({ ...u, constancias: [] })), otras = [];
+    for (const c of constancias || []) {
+      const suyas = filas.filter(f => esDe(c, f));
+      const sectores = L.limpiar(c.lugares).flatMap(l => l.sectores.map(igual));
+      // Con sectores, la constancia va a todos los que cubre; sin sectores, solo si el cliente tiene un renglón.
+      const con = suyas.filter(f => f.sector && sectores.includes(igual(f.sector)));
+      const van = con.length ? con : suyas.length === 1 && (!suyas[0].sector || !sectores.length) ? suyas : suyas.filter(f => !f.sector);
+      if (van.length) van.forEach(f => f.constancias.push(c)); else otras.push(c);
+    }
+    return { filas, otras };
+  }
+  /** Destinos de la visita que corresponden a la empresa escrita en la constancia. */
+  function propios(destinos, establecimiento) {
+    const ds = destinos || [];
+    if (new Set(ds.map(d => igual(d.cliente_nombre))).size <= 1) return ds;
+    return ds.filter(d => igual(d.cliente_nombre) === cliente(establecimiento));
+  }
+
+  const publico = { unidades, repartir, propios, cliente };
+  if (typeof module !== 'undefined' && module.exports) { module.exports = publico; return; }
+
+  // ── Pantalla ──
+  const ESTADO = { borrador: 'Borrador', completada: 'Completada', enviada: 'Enviada', local: 'Guardada en este equipo' };
+  const boton = (clave, h, destacado) => `<button type="button" data-k="${clave}" style="display:block;width:100%;text-align:left;background:${destacado ? 'rgba(0,212,255,.12)' : 'var(--bg3)'};border:1px solid ${destacado ? 'var(--accent)' : 'var(--border)'};border-radius:10px;padding:12px;margin-top:6px;color:var(--text);cursor:pointer;font-family:var(--font);font-size:14px">${h}</button>`;
+
+  // empezar(unidad, nueva) y seguir(constancia, unidad) abren la constancia.
+  function mostrar({ us, constancias, empezar, seguir }) {
+    const { filas, otras } = repartir(us, constancias), todas = [...constancias];
+    const renglon = c => boton('c' + todas.indexOf(c), `<b>${escHtml(c.numero_informe || 'Sin número todavía')}</b> <span style="font-size:12px;color:var(--text2)">· ${escHtml(ESTADO[c.estado] || c.estado || '')} · tocá para abrirla</span>${L.resumen(c.lugares) ? `<div style="font-size:12px;color:var(--text2);margin-top:3px">${escHtml(L.resumen(c.lugares))}</div>` : ''}`);
+    const hechas = filas.filter(f => f.constancias.length).length;
+    document.getElementById('modal-constancias-visita')?.remove();
+    const d = document.createElement('div');
+    d.id = 'modal-constancias-visita';
+    d.style.cssText = 'position:fixed;inset:0;z-index:390;background:rgba(0,0,0,.7);display:flex;align-items:center;justify-content:center;padding:12px';
+    d.innerHTML = `<div style="background:var(--bg2);border-radius:16px;padding:20px;width:100%;max-width:520px;max-height:92vh;overflow-y:auto">
+      <div style="font-size:17px;font-weight:700">Constancias de esta visita</div>
+      <div style="font-size:13px;color:var(--text2);margin:4px 0 14px">${filas.length > 1 ? `Una por cada cliente o sector, con su firma. Hechas: ${hechas} de ${filas.length}.` : 'Si son dos sectores o cuadrillas, hacé una para cada uno.'}</div>
+      ${filas.map((f, i) => `<div style="border:1px solid var(--border);border-radius:12px;padding:12px;margin-bottom:10px">
+        <div style="font-size:15px;font-weight:700">${f.via ? '🛣' : '🏭'} ${escHtml(f.nombre)}</div>
+        ${f.sector || f.via ? `<div style="font-size:13px;color:var(--text2)">${escHtml([f.sector, f.via ? 'en la vía pública' : ''].filter(Boolean).join(' · '))}</div>` : ''}
+        ${f.constancias.map(renglon).join('')}
+        ${f.constancias.length ? `<button type="button" data-k="n${i}" style="background:none;border:none;color:var(--accent);padding:10px 0 0;cursor:pointer;font-family:var(--font);font-size:13px">+ Otra para ${escHtml(f.sector || f.nombre)} (otro sector o cuadrilla)</button>` : boton('n' + i, '<b>📋 Hacer la constancia</b>', true)}</div>`).join('')}
+      ${otras.length ? `<div style="font-size:13px;color:var(--text2);margin-top:14px">Otras constancias de la visita</div>${otras.map(renglon).join('')}` : ''}
+      <button type="button" class="btn btn-secondary" data-k="cerrar" style="width:100%;margin-top:14px">Volver</button></div>`;
+    d.onclick = e => {
+      const k = e.target.closest('[data-k]')?.dataset.k;
+      if (!k) return;
+      d.remove();
+      if (k[0] === 'n') { const u = filas[Number(k.slice(1))]; empezar(u, constancias.length > 0 || filas.length > 1); }
+      else if (k !== 'cerrar') { const c = todas[Number(k.slice(1))]; seguir(c, filas.find(f => f.constancias.includes(c)) || null); }
+    };
+    document.body.appendChild(d);
+  }
+
+  raiz.ConstanciasVisita = { ...publico, mostrar };
+})(typeof window !== 'undefined' ? window : globalThis);
