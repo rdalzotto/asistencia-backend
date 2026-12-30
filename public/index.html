@@ -9229,8 +9229,43 @@ function dejarEnBorrador() {
 }
 
 
+// Logo, planillas anexadas y cumplimiento: lo que la hoja lleva además de lo escrito.
+// Lo usan el PDF y la vista previa, para que muestren lo mismo.
+async function prepararHojaConstancia() {
+  try { await Establecimientos.ponerLogo(); } catch {}
+  const hojasAnexo = await _hojasParaAnexoCap();
+  CONST_STATE.hojasAnexo = hojasAnexo.length;
+  const otrosAnexos = await _anexosParaPdf();
+  CONST_STATE.resumenChk = null;
+  if (window.Planillas) { try { CONST_STATE.resumenChk = await Planillas.resumenParaConstancia(_planillasOpts()); } catch (e) { /* sin planillas */ } }
+  CONST_STATE.anexosPdf = otrosAnexos.map(a => ({ titulo: a.titulo, hojas: a.hojas.length }));
+  return { hojasAnexo, otrosAnexos };
+}
+function pintarPreviewConstancia() {
+  const marco = document.getElementById('preview-iframe');
+  if (!marco) return;
+  const html = generarHTMLConstancia()
+    .replace('data-logo-exit="1" src=""', () => 'data-logo-exit="1" src="' + escHtml(EXIT_LOGO_ACTUAL || EXIT_LOGO_DEFAULT) + '"')
+    .replace('data-logo-cliente="1" src=""', () => 'data-logo-cliente="1" src="' + escHtml(CONST_STATE.logoCliente || '') + '"');
+  if (marco._html !== html) { marco._html = html; marco.srcdoc = html; }
+}
+// Se ve enseguida con lo que hay, y se completa con lo que haya que traer del servidor.
+async function completarPreviewConstancia() {
+  pintarPreviewConstancia();
+  const marco = document.getElementById('preview-iframe'), id = CONST_STATE.constanciaId;
+  const sigue = () => document.getElementById('preview-iframe') === marco && CONST_STATE.constanciaId === id;
+  try {
+    if (!CONST_STATE.verificacion && id && !String(id).startsWith('offline_')) {
+      const c = await api('/constancias/' + id);
+      if (sigue() && c.codigo_verificacion) CONST_STATE.verificacion = { codigo: c.codigo_verificacion, url: c.verificar_url };
+    }
+  } catch { /* sin señal: se ve sin el QR */ }
+  if (!sigue()) return;
+  try { await prepararHojaConstancia(); } catch (e) { console.warn('[constancia] vista previa:', e.message); }
+  if (sigue()) pintarPreviewConstancia();
+}
+
 function mostrarVistaPreviewConstancia(soloLectura = false) {
-  const html = generarHTMLConstancia();
   const existing = document.getElementById('modal-constancia-preview');
   if (existing) existing.remove();
   const overlay = document.createElement('div');
@@ -9264,12 +9299,13 @@ function mostrarVistaPreviewConstancia(soloLectura = false) {
       ${btnModificar}
     </div>
     <div style="flex:1;overflow-y:auto;padding:0">
-      <iframe id="preview-iframe" style="width:100%;height:100%;border:none;background:white" srcdoc="${html.replace(/"/g,'&quot;')}"></iframe>
+      <iframe id="preview-iframe" style="width:100%;height:100%;border:none;background:white"></iframe>
     </div>
     <div style="background:var(--bg2);border-top:1px solid var(--border);padding:14px 16px;display:flex;gap:10px;flex-shrink:0">
       ${btnFooter}
     </div>`;
   document.body.appendChild(overlay);
+  completarPreviewConstancia();
 }
 
 function cerrarPreviewConstancia() {
@@ -9372,14 +9408,8 @@ async function generarPDFConstancia(paraFirmar = false) {
   if (CONST_STATE.constanciaId && !String(CONST_STATE.constanciaId).startsWith('offline_')) {
     try { const c = await api('/constancias/' + CONST_STATE.constanciaId); cargarDatosConstanciaExistente(c); } catch {}
   }
-  try { await Establecimientos.ponerLogo(); } catch {}
   const numero = document.getElementById('const-header-numero')?.textContent || 'constancia';
-  const hojasAnexo = await _hojasParaAnexoCap();
-  CONST_STATE.hojasAnexo = hojasAnexo.length;
-  const otrosAnexos = await _anexosParaPdf();
-  CONST_STATE.resumenChk = null;
-  if (window.Planillas) { try { CONST_STATE.resumenChk = await Planillas.resumenParaConstancia(_planillasOpts()); } catch (e) { /* sin planillas */ } }
-  CONST_STATE.anexosPdf = otrosAnexos.map(a => ({ titulo: a.titulo, hojas: a.hojas.length }));
+  const { hojasAnexo, otrosAnexos } = await prepararHojaConstancia();
   const html = generarHTMLConstancia();
 
   // Crear contenedor oculto
