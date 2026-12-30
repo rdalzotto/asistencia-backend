@@ -25,6 +25,9 @@ app.use('/api/extintores/auditorias', express.json({ limit: '80mb' }));
 app.use('/api/crm/capacitaciones/planilla', express.json({ limit: '30mb' }));
 // Fotos de planillas en papel anexadas a la constancia (22/12/2026).
 app.use('/api/anexos', express.json({ limit: '30mb' }));
+// Hojas de la constancia para firmar a distancia (30/12/2026). Solo el pedido desde la app;
+// el enlace público sigue con el límite común.
+app.use('/api/firmas-remotas/constancia', express.json({ limit: '30mb' }));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
 
@@ -56,6 +59,7 @@ app.use('/api/planillas',      require('./routes/planillas'));
 app.use('/api/jornadas-especiales', require('./routes/jornadasEspeciales'));
 app.use('/api/viajes',         require('./routes/viajes'));
 app.use('/api/informes-externos', require('./routes/informesExternos'));
+app.use('/api/firmas-remotas', require('./routes/firmasRemotas'));
 app.use('/api/integracion/v1', require('./routes/integracion')); // solo lectura, para el CRM
 
 // ─── Health check ─────────────────────────────────────────────────────────────

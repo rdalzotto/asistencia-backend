@@ -19,6 +19,7 @@
 <script src="js/riesgo5x5.js"></script>
 <script src="js/lugares.js"></script>
 <script src="js/constancias-visita.js"></script>
+<script src="js/firma-remota.js"></script>
 <script src="js/establecimientos.js"></script>
 <script src="js/moviles.js"></script>
 <script src="js/informes-externos.js"></script>
@@ -8640,7 +8641,7 @@ function renderPasoFirmas() {
       <div style="font-size:12px;color:var(--text2);margin-bottom:10px">${sub}</div>
       <div class="firma-preview-slot" style="${firmada?'':'display:none'}"><img style="width:100%;height:60px;object-fit:contain;background:white;border-radius:6px;margin-bottom:8px"></div>
       ${info}
-      <button onclick="abrirFirma('${tipo}')" ${btnStyle}>${btnText}</button>
+      <button onclick="abrirFirma('${tipo}')" ${btnStyle}>${btnText}</button>${esCliente ? FirmaRemota.boton() : ''}
     </div>`;
   };
   const html = `<div style="font-size:13px;font-weight:700;color:var(--text2);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:16px">10. Firmas</div>
@@ -9379,6 +9380,7 @@ async function generarPDFConstancia() {
     const escala = canvas.width / imgW;
     const altoMaxPx = (pdfH - margin * 2) * escala; // alto máximo en px-canvas por página
     let srcYpx = 0; // posición vertical en el canvas (píxeles)
+    const paginas = []; // las mismas hojas, para la firma a distancia
 
     while (srcYpx < canvas.height) {
       const altoBloqPx = Math.min(altoMaxPx, canvas.height - srcYpx);
@@ -9387,6 +9389,7 @@ async function generarPDFConstancia() {
       bloqCanvas.height = altoBloqPx;
       bloqCanvas.getContext('2d').drawImage(canvas, 0, srcYpx, canvas.width, altoBloqPx, 0, 0, canvas.width, altoBloqPx);
       const bloqData = bloqCanvas.toDataURL('image/jpeg', 0.88);
+      paginas.push(bloqData);
       const altoEnPdf = altoBloqPx / escala; // alto real en pdf px
       pdf.addImage(bloqData, 'JPEG', margin, margin, imgW, altoEnPdf);
       srcYpx += altoBloqPx;
@@ -9394,7 +9397,7 @@ async function generarPDFConstancia() {
     }
     await agregarAnexoPlanillaCap(pdf, margin, hojasAnexo);
     for (const a of otrosAnexos) await agregarHojasAlPdf(pdf, margin, 'Anexo: ' + a.titulo, a.hojas);
-    return {pdf, nombre: 'Constancia_' + numero.replace(/[^a-zA-Z0-9_-]/g,'_') + '.pdf', numero};
+    return {pdf, nombre: 'Constancia_' + numero.replace(/[^a-zA-Z0-9_-]/g,'_') + '.pdf', numero, paginas: [...paginas, ...hojasAnexo, ...otrosAnexos.flatMap(a => a.hojas)]};
   } finally {
     document.body.removeChild(contenedor);
   }
@@ -9920,7 +9923,7 @@ function generarHTMLConstancia() {
   }).filter(Boolean).filter((t, i, l) => l.indexOf(t) === i);
   const actividades = getTextos('actividad');
   const normativas = getTextos('normativa');
-  const firmaBloque = (f,titulo) => f ? `<div style="border:1px solid #ccc;border-radius:6px;padding:12px;flex:1;min-width:200px;text-align:center"><div style="font-size:11px;color:#666;margin-bottom:8px;text-transform:uppercase;font-weight:700">${titulo}</div>${f.firma_svg?`<img src="${f.firma_svg}" style="width:100%;height:80px;object-fit:contain;border:1px solid #eee;border-radius:4px;margin-bottom:8px">`:'<div style="height:80px;border:1px dashed #ccc;border-radius:4px;margin-bottom:8px;display:flex;align-items:center;justify-content:center;color:#999;font-size:12px">Sin firma</div>'}<div style="font-size:13px;font-weight:700;margin-top:4px">${f.nombre_apellido||''}</div>${f.cargo?`<div style="font-size:11px;color:#666;margin-top:2px">${f.cargo}</div>`:``}${f.matricula?`<div style="font-size:11px;color:#333;font-weight:600;margin-top:2px">${f.matricula}</div>`:``}</div>` : `<div style="border:1px dashed #ccc;border-radius:6px;padding:12px;flex:1;min-width:200px;text-align:center;color:#999"><div style="font-size:11px;text-transform:uppercase;font-weight:700;margin-bottom:8px">${titulo}</div><div style="font-size:12px">Sin firmar</div></div>`;
+  const firmaBloque = (f,titulo) => f ? `<div style="border:1px solid #ccc;border-radius:6px;padding:12px;flex:1;min-width:200px;text-align:center"><div style="font-size:11px;color:#666;margin-bottom:8px;text-transform:uppercase;font-weight:700">${titulo}</div>${f.firma_svg?`<img src="${f.firma_svg}" style="width:100%;height:80px;object-fit:contain;border:1px solid #eee;border-radius:4px;margin-bottom:8px">`:'<div style="height:80px;border:1px dashed #ccc;border-radius:4px;margin-bottom:8px;display:flex;align-items:center;justify-content:center;color:#999;font-size:12px">Sin firma</div>'}<div style="font-size:13px;font-weight:700;margin-top:4px">${f.nombre_apellido||''}</div>${f.cargo?`<div style="font-size:11px;color:#666;margin-top:2px">${f.cargo}</div>`:``}${f.matricula?`<div style="font-size:11px;color:#333;font-weight:600;margin-top:2px">${f.matricula}</div>`:``}${FirmaRemota.leyenda(f)}</div>` : `<div style="border:1px dashed #ccc;border-radius:6px;padding:12px;flex:1;min-width:200px;text-align:center;color:#999"><div style="font-size:11px;text-transform:uppercase;font-weight:700;margin-bottom:8px">${titulo}</div><div style="font-size:12px">Sin firmar</div></div>`;
   // Construir tabla de destinos para datos generales
   const htmlLugares = Lugares.htmlInforme(d.lugares);
   const lugaresConGps = Lugares.limpiar(d.lugares).some(l => l.lat !== null);
