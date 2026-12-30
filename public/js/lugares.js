@@ -178,7 +178,24 @@
     return out.slice(0, 30);
   }
 
-  const publico = { TIPOS_MOVIL, EQUIPOS_MOVIL, limpiarMoviles, nombreMovil, sumarMoviles, movilesDe, movilesConLugar, responsablesDe, sinAcentos, agrupar, desdeMarcas, unir, aDestinos, desdeVisita, VIA_PUBLICA, esViaPublica, limpiar, limpiarSectores, etiquetas, resumen, horaDe, htmlInforme };
+  // Localidad completa en la constancia (30/12/2026, pedido de Rogelio): «Colon» sale como
+  // «Colón, Entre Ríos». Solo las de esta lista; las demás quedan como se escribieron.
+  const ENTRE_RIOS = new Map(['Basavilbaso', 'Chajarí', 'Colón', 'Concepción del Uruguay', 'Concordia', 'Crespo', 'Diamante', 'Federación', 'Federal', 'Gualeguay',
+    'Gualeguaychú', 'La Paz', 'Los Charrúas', 'Nogoyá', 'Paraná', 'Pedernal', 'Rosario del Tala', 'San José', 'San José de Feliciano', 'San Salvador', 'Santa Ana', 'Sauce', 'Ubajay',
+    'Urdinarrain', 'Victoria', 'Villa del Rosario', 'Villa Elisa', 'Villaguay', 'Depto. Colón', 'Depto. Concordia'].map(n => [sinAcentos(n), n]));
+  for (const [corto, n] of [['c. del uruguay', 'Concepción del Uruguay'], ['cdu', 'Concepción del Uruguay'], ['feliciano', 'San José de Feliciano']]) ENTRE_RIOS.set(corto, n);
+  /** «Ruta 14 km 1, Colon» → «Ruta 14 km 1, Colón, Entre Ríos». */
+  function direccionCompleta(dir) {
+    const t = String(dir ?? ''), m = t.match(/^(.*(?:,\s*| — ))?([^,]+?)\s*$/), n = m && ENTRE_RIOS.get(sinAcentos(m[2]));
+    return n ? (m[1] || '') + n + ', Entre Ríos' : t;
+  }
+  /** «Empresa — dirección, localidad»: completa la dirección, nunca el nombre. */
+  function empresaCompleta(texto) {
+    const t = String(texto ?? ''), i = t.indexOf(' — ');
+    return i < 0 ? t : t.slice(0, i + 3) + direccionCompleta(t.slice(i + 3));
+  }
+
+  const publico = { direccionCompleta, empresaCompleta, TIPOS_MOVIL, EQUIPOS_MOVIL, limpiarMoviles, nombreMovil, sumarMoviles, movilesDe, movilesConLugar, responsablesDe, sinAcentos, agrupar, desdeMarcas, unir, aDestinos, desdeVisita, VIA_PUBLICA, esViaPublica, limpiar, limpiarSectores, etiquetas, resumen, horaDe, htmlInforme };
   if (typeof module !== 'undefined' && module.exports) { module.exports = publico; return; }
 
   // ── Pantalla (paso 1 de la constancia). Usa CONST_STATE, api y toast de index.html ──

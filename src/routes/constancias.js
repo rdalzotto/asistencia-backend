@@ -370,7 +370,7 @@ router.get('/', auth, async (req, res) => {
 router.get('/:id', auth, async (req, res) => {
   try {
     const { rows: [c] } = await db.query(`
-      SELECT c.*, e.nombre, e.apellido, e.legajo, v.fecha as visita_fecha, v.origen as visita_origen,
+      SELECT c.*, ${Firma.PEDIDO_VIVO} AS firma_pedida, e.nombre, e.apellido, e.legajo, v.fecha as visita_fecha, v.origen as visita_origen,
              COALESCE(d.id, c.destino_id) as destino_id, d.nombre as cliente_nombre, d.logo_url as cliente_logo_url
       FROM public.constancias c
       JOIN public.empleados e ON e.id = c.empleado_id

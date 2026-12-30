@@ -7457,7 +7457,7 @@ async function abrirConstancia(visitaId, visitaDatos) {
       // El nombre va siempre separado con « — »: por ahí se reconoce la empresa.
       const donde = [visitaDatos.direccion, visitaDatos.localidad].filter(Boolean).join(', ');
       const lugar = visitaDatos.establecimiento + (donde ? ' — ' + donde : '');
-      CONST_STATE.datos.establecimiento_sector = lugar;
+      CONST_STATE.datos.establecimiento_sector = Lugares.empresaCompleta(lugar);
     }
     if (visitaDatos.hora_inicio) CONST_STATE.datos.hora_inicio = visitaDatos.hora_inicio;
     if (visitaDatos.gps_lat) { CONST_STATE.datos.gps_lat = visitaDatos.gps_lat; CONST_STATE.datos.gps_lng = visitaDatos.gps_lng; }
@@ -7586,7 +7586,10 @@ async function abrirConstancia(visitaId, visitaDatos) {
 }
 
 function cargarDatosConstanciaExistente(c) {
-  if (c.establecimiento_sector) CONST_STATE.datos.establecimiento_sector = c.establecimiento_sector;
+  CONST_STATE.firmaPedida = c.firma_pedida || null;
+  // Un borrador sin firma ni pedido de firma toma la localidad con provincia; lo firmado no se toca.
+  const sinFirma = (!c.estado || c.estado === 'borrador') && !c.firma_pedida && !c.firmas?.some(f => f.tipo === 'cliente' && f.firma_svg);
+  if (c.establecimiento_sector) CONST_STATE.datos.establecimiento_sector = sinFirma ? Lugares.empresaCompleta(c.establecimiento_sector) : c.establecimiento_sector;
   if (c.hora_inicio) CONST_STATE.datos.hora_inicio = c.hora_inicio;
   if (c.hora_fin) CONST_STATE.datos.hora_fin = c.hora_fin;
   if (c.gps_lat) { CONST_STATE.datos.gps_lat = c.gps_lat; CONST_STATE.datos.gps_lng = c.gps_lng; }
@@ -8727,7 +8730,7 @@ async function obtenerGPSConstancia() {
 }
 
 function usarDestinoEnConstancia(nombre, domicilio, localidad, btn) {
-  const full = [nombre, domicilio, localidad].filter(Boolean).join(' — ');
+  const full = Lugares.empresaCompleta([nombre, domicilio, localidad].filter(Boolean).join(' — '));
   const input = document.getElementById('ci-sector');
   if (input) input.value = full;
   CONST_STATE.datos.establecimiento_sector = full;
@@ -9946,7 +9949,7 @@ function generarHTMLConstancia() {
   const destinosVisita = ConstanciasVisita.propios(CONST_STATE.destinosVisita, d.establecimiento_sector);
   const filaDestinos = destinosVisita.length > 0
     ? destinosVisita.map((dest, i) => {
-        const dir = [dest.domicilio, dest.localidad].filter(Boolean).join(', ');
+        const dir = Lugares.direccionCompleta([dest.domicilio, dest.localidad].filter(Boolean).join(', '));
         const gpsLink = (dest.lat && dest.lng)
           ? ` <span style="font-size:10px;color:#1a6aaa">📍 ${parseFloat(dest.lat).toFixed(6)}, ${parseFloat(dest.lng).toFixed(6)}</span>`
           : '';

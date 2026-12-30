@@ -79,3 +79,13 @@ test('móviles: varios sectores en un frente, catálogo por número y planilla p
   assert.deepStrictEqual(c.map(m => [m.numero, m.tipo]), [['24', 'Camión grúa'], ['7', '']]);
   assert.deepStrictEqual(L.movilesDe([{ moviles: [{ numero: '9', tipo: 'viejo', visto: '2026-01-01' }] }, { moviles: [{ numero: '9', tipo: 'nuevo', visto: '2026-03-01' }] }]).map(m => m.tipo), ['nuevo']);
 });
+
+test('localidad: completa la tilde y la provincia, sin tocar el nombre ni lo que no conoce', () => {
+  assert.strictEqual(L.empresaCompleta('Establecimientos La Negra — R.Nac. N°14 KM 188,5, Colon'), 'Establecimientos La Negra — R.Nac. N°14 KM 188,5, Colón, Entre Ríos');
+  assert.strictEqual(L.empresaCompleta('X — R.Nac. N°14 KM 125,5, C. del Uruguay'), 'X — R.Nac. N°14 KM 125,5, Concepción del Uruguay, Entre Ríos');
+  assert.strictEqual(L.empresaCompleta('X — Pellegrini 247 — Federación'), 'X — Pellegrini 247 — Federación, Entre Ríos');
+  assert.strictEqual(L.empresaCompleta('X — Concordia'), 'X — Concordia, Entre Ríos');
+  for (const t of ['Colon', 'CORRER S.A. - Colon', 'X — Ruta 1, Colón, Entre Ríos', 'X — Calle 1, Rosario', 'X — Colonia Yeruá', 'X — R.Nac. N°14 KM 192', '']) assert.strictEqual(L.empresaCompleta(t), t);
+  assert.strictEqual(L.direccionCompleta('Colonia Mabragaña, Depto. Colón'), 'Colonia Mabragaña, Depto. Colón, Entre Ríos');
+  assert.strictEqual(L.direccionCompleta(null), '');
+});
