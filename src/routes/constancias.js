@@ -1,5 +1,6 @@
 const router = require('express').Router();
 const constanciaPdf = require('../services/constanciaPdf');
+const Verificacion = require('../services/verificacionConstancia');
 const { UNIR_DESTINO } = require('../services/destinoConstancia');
 
 const db = require('../db');
@@ -390,6 +391,9 @@ router.get('/:id', auth, async (req, res) => {
     // Las constancias guardadas antes del 22/12/2026 pueden tener selecciones repetidas.
     const vistas = new Set();
     selecciones.rows = selecciones.rows.filter(r => { const k = [r.categoria, r.item_id, r.texto_libre].join('|'); if (vistas.has(k)) return false; vistas.add(k); return true; });
+    // Código del QR. Si falla, la constancia se abre igual y el PDF sale sin QR.
+    const codigo = await Verificacion.codigoDe(c.id).catch((e) => { console.error('[QR CONSTANCIA]', e.message); return null; });
+    if (codigo) Object.assign(c, { codigo_verificacion: codigo, verificar_url: Verificacion.urlDe(codigo, req.get('host')) });
     res.json({ ...c, selecciones: selecciones.rows, personal: personal.rows, equipos: equipos.rows, acciones: acciones.rows[0] || null, desvios: desvios.rows, firmas: firmas.rows });
   } catch (err) {
     console.error('[CONST] get error:', err.message);
@@ -466,11 +470,27 @@ router.post('/:id/pdf', auth, async (req, res) => {
       enviadoPor,
     });
     await db.query(`UPDATE public.constancias SET estado = 'enviada', actualizado_en = NOW() WHERE id = $1 AND estado <> 'enviada'`, [c.id]);
+    await Verificacion.anotar(c.id, r.sha256).catch((e) => console.error('[QR CONSTANCIA] huella:', e.message));
     res.json({ ok: true, ...r });
   } catch (err) {
     if (err.status === 400) return res.status(400).json({ error: err.message });
     console.error('[CONST] pdf error:', err.message);
     res.status(500).json({ error: 'No se pudo guardar el PDF' });
+  }
+});
+
+// Huella de un PDF descargado, para que quien lo reciba pueda comprobar que es el original.
+router.post('/:id/huella', auth, async (req, res) => {
+  try {
+    const { rows: [c] } = await db.query('SELECT id, empleado_id FROM public.constancias WHERE id = $1 AND empleador_id = $2', [req.params.id, req.user.empleadorId]);
+    if (!c) return res.status(404).json({ error: 'No encontrada' });
+    if (req.user.rol !== 'admin' && c.empleado_id !== req.user.empleadoId) return res.status(403).json({ error: 'No es tu constancia' });
+    await Verificacion.anotar(c.id, req.body?.sha256);
+    res.json({ ok: true });
+  } catch (err) {
+    if (err.status === 400) return res.status(400).json({ error: err.message });
+    console.error('[QR CONSTANCIA] huella:', err.message);
+    res.status(500).json({ error: 'No se pudo registrar el PDF' });
   }
 });
 

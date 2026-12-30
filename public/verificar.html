@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer"><meta name="robots" content="noindex"><title>Verificar constancia de visita · EXIT S.A.</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f7;color:#1c2733;font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:640px;margin:0 auto;padding:20px 16px 48px}header{background:#fff;border-bottom:3px solid #0a9b46;padding:16px;text-align:center;font-weight:700;font-size:20px}
+section{background:#fff;border:1px solid #d9e0e6;border-radius:12px;padding:18px;margin-bottom:14px}h1{font-size:20px;margin:0}h2{font-size:17px;margin:0 0 6px}p{margin:8px 0 0}
+.v{background:#e8f7ee;border-color:#8fd1a9;color:#0b4a26}.a{background:#fff6e0;border-color:#ecc566;color:#5e4100}.r{background:#fdecea;border-color:#efa59d;color:#7a1a10}
+dl{display:grid;grid-template-columns:auto 1fr;gap:8px 16px;margin:0}dt{color:#5a6875}dd{margin:0;overflow-wrap:anywhere;font-weight:600}.gris{color:#5a6875;font-size:14px}
+input,button{font:inherit;width:100%;padding:13px;border-radius:10px;margin-top:12px}input{border:1px solid #9aa8b4;background:#fff}button{border:0;background:#0a7a38;color:#fff;font-weight:700}
+#c{border-radius:10px}#c:not(:empty){padding:12px;margin-top:12px;border:1px solid}
+</style></head><body><header>EXIT S.A.</header><main id="m" aria-live="polite"><p>Verificando…</p></main>
+<script>
+(()=>{
+ const m=document.getElementById('m'),$=i=>document.getElementById(i),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const fecha=(x,h)=>new Date(x).toLocaleString('es-AR',{timeZone:'America/Argentina/Buenos_Aires',day:'2-digit',month:'2-digit',year:'numeric',...(h&&{hour:'2-digit',minute:'2-digit',hour12:false})});
+ const caja=(k,t,n)=>`<section class="${k}"><h1>${t}</h1>${n?`<p>${n}</p>`:''}</section>`;
+ const pedir=t=>{m.innerHTML=t+'<section><form id="f"><label for="q"><b>Código de la constancia</b></label><input id="q" placeholder="CV-XXXX-XXXX" autocomplete="off" autocapitalize="characters" required><button>Verificar</button></form></section>';
+  $('f').onsubmit=e=>{e.preventDefault();location.href='/v/'+encodeURIComponent($('q').value.trim())}};
+ const ESTADO={FIRMADA:['v','✓ Constancia emitida por EXIT S.A. y firmada por el cliente'],SIN_FIRMA:['a','Constancia emitida por EXIT S.A., sin la firma del cliente','Todavía no figura firmada por el responsable del cliente.'],
+  EN_CORRECCION:['a','Constancia de EXIT S.A. en corrección','Se está corrigiendo y falta que el cliente la firme de nuevo. Pedí la versión final antes de usarla.'],
+  ANULADA:['r','Constancia anulada por EXIT S.A.','No tiene validez. Consultá a EXIT S.A.']};
+ function pintar(v){const [k,t,n]=ESTADO[v.estado],f=v.firma;
+  const filas=[['Constancia',v.numero],['Código',v.codigo],['Empresa',v.empresa],['Fecha',v.fecha&&fecha(v.fecha)],['Técnico',v.tecnico],['Firmó',f&&[f.nombre,f.cargo].filter(Boolean).join(', ')],['Fecha de firma',f&&f.fecha&&fecha(f.fecha,1)+(f.a_distancia?' (a distancia)':'')]].filter(x=>x[1]);
+  m.innerHTML=caja(k,t,n)+`<section><dl>${filas.map(([a,b])=>`<dt>${a}</dt><dd>${esc(b)}</dd>`).join('')}</dl><p class="gris">Compará estos datos con los de tu constancia. Si alguno no coincide, consultá a EXIT S.A.</p></section>`
+   +(v.estado==='ANULADA'?'':`<section><h2>¿Tu PDF es el original?</h2><label for="a">Elegí el archivo y te decimos si es una copia sin cambios de la que generó EXIT. Se revisa en tu equipo: no se envía a ningún lado.</label><input id="a" type="file" accept="application/pdf"><div id="c"></div></section>`);
+  if($('a'))$('a').onchange=async e=>{const a=e.target.files[0],c=$('c'),di=(k,t)=>{c.className=k;c.textContent=t};c.textContent='';if(!a)return;
+   try{const h=[...new Uint8Array(await crypto.subtle.digest('SHA-256',await a.arrayBuffer()))].map(b=>b.toString(16).padStart(2,'0')).join(''),p=v.pdfs.find(x=>x.huella===h);
+    if(p&&p.vigente)di('v','✓ Es original: es idéntico al que generó EXIT S.A. el '+fecha(p.fecha,1)+'.');
+    else if(p)di('a','Es un PDF de EXIT S.A. del '+fecha(p.fecha,1)+', pero la constancia cambió o se firmó después. Pedí la última versión.');
+    else di('r','✗ No coincide con los PDF que registró EXIT S.A. Puede estar modificado, ser una foto o escaneo, haberse vuelto a guardar, o ser la copia para leer antes de firmar. Pedile el original a EXIT S.A.')}
+   catch(x){di('a','No se pudo leer el archivo. Probá de nuevo.')}}}
+ async function abrir(){const c=location.pathname.startsWith('/v/')?location.pathname.slice(3):'';if(!c)return pedir('');
+  try{const r=await fetch('/api/verificar/'+c,{cache:'no-store'});if(r.status===404)return pedir(caja('r','No hay ninguna constancia con ese código','Revisá que esté bien escrito. Si lo copiaste tal cual, consultá a EXIT S.A. antes de usarla.'));
+   if(!r.ok)throw 0;pintar(await r.json())}catch(e){m.innerHTML=caja('a','No se pudo verificar en este momento','Actualizá la página para probar de nuevo.')}}
+ abrir();
+})();
+</script></body></html>

@@ -60,12 +60,16 @@ app.use('/api/jornadas-especiales', require('./routes/jornadasEspeciales'));
 app.use('/api/viajes',         require('./routes/viajes'));
 app.use('/api/informes-externos', require('./routes/informesExternos'));
 app.use('/api/firmas-remotas', require('./routes/firmasRemotas'));
+app.use('/api/verificar',      require('./routes/verificar')); // público: QR de la constancia
 app.use('/api/integracion/v1', require('./routes/integracion')); // solo lectura, para el CRM
 
 // ─── Health check ─────────────────────────────────────────────────────────────
 app.get('/health', (req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString(), version: '2.3.0' });
 });
+
+// QR impreso en las constancias: esta dirección no puede cambiar.
+app.get(['/v', '/v/:codigo'], (req, res) => res.sendFile(path.join(__dirname, '../public/verificar.html')));
 
 // ─── Todas las rutas no-API sirven el frontend (SPA) ─────────────────────────
 app.get('*', (req, res) => {

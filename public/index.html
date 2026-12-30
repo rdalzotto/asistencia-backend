@@ -15,6 +15,7 @@
 <script src="js/vendor/xlsx.full.min.js"></script>
 <script src="js/vendor/jspdf.umd.min.js"></script>
 <script src="js/vendor/html2canvas.min.js"></script>
+<script src="js/vendor/qrcode-generator.js"></script>
 <script src="js/ar-storage.js"></script>
 <script src="js/riesgo5x5.js"></script>
 <script src="js/lugares.js"></script>
@@ -7587,6 +7588,7 @@ async function abrirConstancia(visitaId, visitaDatos) {
 
 function cargarDatosConstanciaExistente(c) {
   CONST_STATE.firmaPedida = c.firma_pedida || null;
+  if (c.codigo_verificacion) CONST_STATE.verificacion = { codigo: c.codigo_verificacion, url: c.verificar_url };
   // Un borrador sin firma ni pedido de firma toma la localidad con provincia; lo firmado no se toca.
   const sinFirma = (!c.estado || c.estado === 'borrador') && !c.firma_pedida && !c.firmas?.some(f => f.tipo === 'cliente' && f.firma_svg);
   if (c.establecimiento_sector) CONST_STATE.datos.establecimiento_sector = sinFirma ? Lugares.empresaCompleta(c.establecimiento_sector) : c.establecimiento_sector;
@@ -9878,6 +9880,12 @@ async function descargarConstanciaPDF() {
     const {pdf, nombre} = await generarPDFConstancia();
     pdf.save(nombre);
     toast('PDF descargado ✓', 'success');
+    // Huella del archivo, para que la página del QR lo reconozca como original.
+    const id = CONST_STATE.constanciaId;
+    if (id && !String(id).startsWith('offline_')) {
+      const h = new Uint8Array(await crypto.subtle.digest('SHA-256', pdf.output('arraybuffer')));
+      api('/constancias/' + id + '/huella', { method: 'POST', body: JSON.stringify({ sha256: Array.from(h, b => b.toString(16).padStart(2, '0')).join('') }) }).catch(e => console.warn('[constancia] huella del PDF:', e.message));
+    }
   } catch(e) {
     toast('Error al generar PDF', 'error');
     console.error(e);
@@ -9948,6 +9956,21 @@ function _htmlCumplimientoChk(r) {
   return h + `<div style="font-size:9.5px;color:#666;margin-top:4px">Índice ponderado por criticidad de los ítems verificados (no cuentan «no aplica» ni «no verificado»). El detalle está en los desvíos de esta constancia.</div>`;
 }
 
+// QR de verificación (30/12/2026, pedido de Rogelio). Sin señal en una constancia nueva
+// todavía no hay código: sale en el PDF que se arma al volver la conexión.
+function qrPng(texto) {
+  const q = qrcode(0, 'M'); q.addData(texto); q.make();
+  const n = q.getModuleCount(), k = 8, c = document.createElement('canvas'), g = c.getContext('2d');
+  c.width = c.height = (n + 4) * k; g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.fillStyle = '#000';
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (q.isDark(y, x)) g.fillRect((x + 2) * k, (y + 2) * k, k, k);
+  return c.toDataURL('image/png');
+}
+function htmlQrConstancia() {
+  const v = CONST_STATE.verificacion;
+  if (!v?.url || !window.qrcode) return '';
+  return `<div style="position:absolute;right:0;top:0;text-align:center;width:104px"><img src="${qrPng(v.url)}" style="width:88px;height:88px;display:block;margin:0 auto"><div style="font-size:8.5px;color:#444;line-height:1.25">Escaneá para verificar<br><b>${escHtml(v.codigo)}</b></div></div>`;
+}
+
 function generarHTMLConstancia() {
   const d = CONST_STATE.datos;
   const numero = document.getElementById('const-header-numero')?.textContent || '';
@@ -9992,6 +10015,7 @@ function generarHTMLConstancia() {
       }).join('')
     : `<tr><td colspan="4">${d.establecimiento_sector||'—'}</td></tr>`;
 
+  const qrVerif = htmlQrConstancia();
   return `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><title>Constancia ${numero}</title><style>
     body{font-family:Arial,sans-serif;font-size:12px;color:#1a1a1a;margin:0;padding:12px 18px;max-width:794px;box-sizing:border-box}
     h2{font-size:11px;font-weight:700;text-transform:uppercase;color:#1a6aaa;border-bottom:2px solid #1a6aaa;padding-bottom:2px;margin:10px 0 5px;page-break-after:avoid}
@@ -10014,7 +10038,8 @@ function generarHTMLConstancia() {
         <img data-logo-cliente="1" src="" style="max-width:100%;max-height:72px;width:auto;height:auto;object-fit:contain;display:${CONST_STATE.logoCliente ? 'block' : 'none'}">
       </div>
     </div>
-    <div style="text-align:center;margin-bottom:10px">
+    <div style="text-align:center;margin-bottom:10px;position:relative${qrVerif ? ';min-height:114px;padding-top:36px;box-sizing:border-box' : ''}">
+      ${qrVerif}
       <div style="font-size:14px;font-weight:700;color:#1a1a1a;line-height:1.2">Constancia de Visita</div>
       <div style="font-size:10.5px;color:#555;margin-top:3px">${numero} &nbsp;·&nbsp; ${fecha}</div>
     </div>
