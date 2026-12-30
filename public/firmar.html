@@ -5,7 +5,8 @@
 *{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:#f3f5f7;color:#1c2733;font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 main{max-width:640px;margin:0 auto;padding:20px 16px 48px}header{background:#fff;border-bottom:3px solid #0a9b46;padding:16px;text-align:center;font-weight:700;font-size:20px}
 h1{font-size:22px;margin:8px 0 4px}h2{font-size:17px;margin:26px 0 8px}p{margin:0 0 12px}.gris{color:#5a6875;font-size:14px}
-.pag{display:block;width:100%;padding:0;overflow:auto;background:#fff;border:1px solid #d9e0e6;border-radius:8px;margin-bottom:10px}.pag img{display:block;width:100%;height:auto}.pag.g{max-height:75vh}.pag.g img{width:840px;max-width:none}
+.pag{display:block;width:100%;padding:0;background:#fff;border:1px solid #c4ced6;box-shadow:0 2px 8px rgba(0,0,0,.12);margin-bottom:12px;cursor:zoom-in}.pag img,#gi img{display:block;width:100%;height:auto}
+#g{position:fixed;inset:0;background:#2b333a;display:flex;flex-direction:column;z-index:9}#gb{display:flex;gap:8px;padding:10px;background:#fff}#gb button{flex:1;padding:12px 6px;border:1px solid #9aa8b4;border-radius:10px;background:#fff;font-weight:700}#gi{flex:1;overflow:auto}#gi img{max-width:none}
 label{display:block;font-weight:600;margin:14px 0 4px}input[type=text],input[type=email],textarea{width:100%;padding:13px;border:1px solid #9aa8b4;border-radius:10px;font:inherit;background:#fff}
 canvas{display:block;width:100%;height:190px;background:#fff;border:2px dashed #7d8b97;border-radius:10px;touch-action:none}
 .fila{display:flex;justify-content:space-between;align-items:center;margin-top:14px}.fila label{margin:0}
@@ -25,9 +26,10 @@ button{font:inherit;cursor:pointer}.b{display:block;width:100%;background:#0a7f3
  function aviso(t,x,otra){m.innerHTML=`<h1>${esc(t)}</h1><p>${esc(x)}</p>${otra?'<button class="b" id="r">Probar de nuevo</button>':''}`;if(otra)$('r').onclick=abrir;scrollTo(0,0)}
  let d,trazos=[],actual=null;
  function pintar(){
-  m.innerHTML=`<h1>Constancia de visita</h1><p>${esc(d.empresa)} · ${esc(d.numero)}</p><p class="gris">EXIT S.A. te pide que la leas y la firmes. Tocá la hoja para verla grande.</p>
+  m.innerHTML=`<h1>Constancia de visita</h1><p>${esc(d.empresa)} · ${esc(d.numero)}</p><p class="gris">EXIT S.A. te pide que la leas y la firmes. Así va a quedar el PDF. Tocá la hoja para verla en toda la pantalla y agrandarla.</p>
   ${d.cambio?`<div class="n"><b>Pediste este cambio:</b>\n${esc(d.cambio)}\n\nEXIT te avisa cuando esté corregida y la ves en este mismo enlace.</div>`:d.previas.length?`<div class="n"><b>Esta es la versión corregida.</b> Habías pedido:\n${esc(d.previas[d.previas.length-1].cambio_pedido)}</div>`:''}
-  ${d.paginas.map((p,i)=>`<div class="pag" role="button" tabindex="0" aria-label="Agrandar o achicar la hoja ${i+1}"><img src="${esc(p)}" alt="Constancia, hoja ${i+1} de ${d.paginas.length}"></div>`).join('')}
+  ${d.paginas.map((p,i)=>`<button type="button" class="pag" data-i="${i}" aria-label="Ver en grande la hoja ${i+1} de ${d.paginas.length}"><img src="${esc(p)}" alt=""></button>`).join('')}
+  <button type="button" class="l" id="pdf">Descargar el PDF completo</button>
   ${d.cambio?'':`<button type="button" class="b s" id="pc">Pedir un cambio</button><form id="fc" hidden><label for="tc">¿Qué hay que corregir?</label><textarea id="tc" rows="4" maxlength="1000"></textarea><p class="mal" id="ec" role="alert"></p><button class="b" id="mc">Mandar el pedido</button></form>`}
   <h2>${d.cambio?'Si igual querés firmarla así':'Si está bien, firmala'}</h2><form id="f" novalidate><label for="n">Nombre y apellido</label><input type="text" id="n" maxlength="120" autocomplete="name" value="${esc(d.nombre)}">
   <label for="c">Cargo</label><input type="text" id="c" maxlength="120" autocomplete="organization-title" value="${esc(d.cargo)}">
@@ -37,10 +39,21 @@ button{font:inherit;cursor:pointer}.b{display:block;width:100%;background:#0a7f3
   <label class="ok" style="margin-top:16px"><input type="checkbox" id="o"><span>Leí la constancia y estoy conforme con lo que dice.</span></label>
   <p class="mal" id="e" role="alert"></p><button class="b" id="s">Firmar</button></form>
   <p class="gris" style="margin-top:18px">Se guardan tu nombre, cargo, DNI, firma, la fecha y hora y la conexión desde la que firmaste, solo como respaldo de esta constancia.</p>`;
-  for(const x of m.querySelectorAll('.pag')){x.onclick=()=>x.classList.toggle('g');x.onkeydown=e=>{if(e.key==='Enter')x.onclick()}}
+  for(const x of m.querySelectorAll('.pag'))x.onclick=()=>grande(x);$('pdf').onclick=pdf;
   lienzo();if($('pc')){$('pc').onclick=()=>{$('pc').hidden=true;$('fc').hidden=false;$('tc').focus()};$('fc').onsubmit=cambio}
   $('f').onsubmit=firmar;$('b').onclick=()=>{trazos=[];dibujar()};
  }
+ // La hoja entera en toda la pantalla; se agranda con los botones o con dos dedos.
+ function grande(de){let z=1;const g=document.createElement('div');g.id='g';g.setAttribute('role','dialog');g.setAttribute('aria-label','Hoja de la constancia');
+  g.innerHTML='<div id="gb"><button type="button" data-z="-1" aria-label="Achicar">− Achicar</button><button type="button" data-z="1" aria-label="Agrandar">+ Agrandar</button><button type="button" data-z="0">Cerrar</button></div><div id="gi" tabindex="0"><img alt="Constancia, hoja '+(+de.dataset.i+1)+'"></div>';
+  const img=g.querySelector('img'),c=g.querySelector('#gi'),cerrar=()=>{g.remove();document.body.style.overflow='';de.focus()};img.src=d.paginas[de.dataset.i];
+  g.onclick=e=>{const b=e.target.closest('[data-z]');if(!b)return;if(b.dataset.z==='0')return cerrar();const px=(c.scrollLeft+c.clientWidth/2)/c.scrollWidth,py=(c.scrollTop+c.clientHeight/2)/c.scrollHeight;
+   z=Math.min(4,Math.max(1,z+.75*b.dataset.z));img.style.width=z*100+'%';c.scrollLeft=px*c.scrollWidth-c.clientWidth/2;c.scrollTop=py*c.scrollHeight-c.clientHeight/2};
+  g.onkeydown=e=>{if(e.key==='Escape')cerrar()};document.body.style.overflow='hidden';document.body.append(g);g.querySelector('[data-z="0"]').focus()}
+ async function pdf(){const b=$('pdf'),t=b.textContent;b.textContent='Preparando…';b.disabled=true;
+  try{if(!window.jspdf)await new Promise((ok,no)=>{const s=document.createElement('script');s.src='/js/vendor/jspdf.umd.min.js';s.onload=ok;s.onerror=no;document.head.append(s)});
+   const p=new window.jspdf.jsPDF({format:'a4'});d.paginas.forEach((x,i)=>{if(i)p.addPage();p.addImage(x,'JPEG',0,0,210,297)});p.save('Constancia '+d.numero+' - para firmar.pdf')}
+  catch(e){$('e').textContent='No se pudo descargar el PDF. Podés leer la constancia acá arriba.'}b.textContent=t;b.disabled=false}
  function dibujar(){const v=$('v'),r=v.getBoundingClientRect(),z=2;v.width=r.width*z;v.height=r.height*z;const x=v.getContext('2d');x.scale(z,z);x.fillStyle='#fff';x.fillRect(0,0,r.width,r.height);
   x.strokeStyle='#000';x.lineWidth=2.4;x.lineCap=x.lineJoin='round';
   for(const t of trazos){x.beginPath();t.forEach((p,i)=>i?x.lineTo(p[0]*r.width,p[1]*r.height):x.moveTo(p[0]*r.width,p[1]*r.height));x.stroke()}}

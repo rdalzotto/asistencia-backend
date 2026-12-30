@@ -115,7 +115,7 @@ window.FirmaRemota = (function () {
   }
 
   async function pedir(id, nombre, cargo) {
-    const { paginas, numero } = await generarPDFConstancia();
+    const { paginas, numero } = await generarPDFConstancia(true);
     const r = await api('/firmas-remotas/constancia/' + id, { method: 'POST', body: JSON.stringify({ nombre, cargo, paginas }) });
     const url = location.origin + '/firmar.html#' + r.clave, num = r.numero || numero, empresa = empresaDe(CONST_STATE.datos.establecimiento_sector);
     const e = { id, nombre, url, numero: num, empresa, vence: r.vence_en,
@@ -161,7 +161,7 @@ window.FirmaRemota = (function () {
     toast('Preparando la versión nueva…', 'info');
     await conBoton(async () => {
       await subirTodo(id);
-      const { paginas } = await generarPDFConstancia();
+      const { paginas } = await generarPDFConstancia(true);
       const r = await api('/firmas-remotas/constancia/' + id + '/version', { method: 'POST', body: JSON.stringify({ paginas }) });
       const e = await ARStorage.get(ENLACE + id).catch(() => null), empresa = empresaDe(CONST_STATE.datos.establecimiento_sector);
       const nuevo = { ...(e || {}), id, nombre: r.nombre, numero: r.numero, empresa, vence: r.vence_en,

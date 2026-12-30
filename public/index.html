@@ -9339,7 +9339,33 @@ async function agregarHojasAlPdf(pdf, margin, titulo, hojas) {
   return n;
 }
 
-async function generarPDFConstancia() {
+// La misma hoja del PDF, entera y con sus márgenes, como imagen: es lo que ve quien
+// firma a distancia (30/12/2026, pedido de Rogelio). img ocupa el ancho útil.
+function hojaCompletaPdf(img, w, h, margenes, titulo, pie) {
+  const c = document.createElement('canvas'), k = 1588 / margenes.pdfW, x = c.getContext('2d');
+  c.width = 1588; c.height = Math.round(margenes.pdfH * k);
+  x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+  let top = margenes.margin;
+  if (titulo) {
+    x.fillStyle = '#1a6aaa'; x.font = 'bold ' + 17 * k + 'px Arial'; x.fillText(titulo, top * k, (top + 10) * k, c.width * 0.75);
+    x.fillStyle = '#555'; x.font = 14 * k + 'px Arial'; x.textAlign = 'right'; x.fillText(pie, c.width - top * k, (top + 10) * k);
+    x.fillRect(top * k, (top + 18) * k, c.width - 2 * top * k, 1.5 * k); top += 28;
+  }
+  const ancho = c.width - 2 * margenes.margin * k, alto = c.height - (top + margenes.margin) * k, z = Math.min(ancho / w, alto / h);
+  x.drawImage(img, (c.width - w * z) / 2, top * k, w * z, h * z);
+  return c.toDataURL('image/jpeg', 0.88);
+}
+async function hojasAnexoCompletas(titulo, hojas, margenes) {
+  const out = [];
+  for (let i = 0; i < hojas.length; i++) {
+    const img = await new Promise(ok => { const x = new Image(); x.onload = () => ok(x); x.onerror = () => ok(null); x.src = hojas[i]; });
+    if (img) out.push(hojaCompletaPdf(img, img.naturalWidth, img.naturalHeight, margenes, titulo, 'Hoja ' + (i + 1) + ' de ' + hojas.length));
+  }
+  return out;
+}
+
+// paraFirmar: además devuelve cada hoja como imagen.
+async function generarPDFConstancia(paraFirmar = false) {
   // Recargar datos completos del servidor
   if (CONST_STATE.constanciaId && !String(CONST_STATE.constanciaId).startsWith('offline_')) {
     try { const c = await api('/constancias/' + CONST_STATE.constanciaId); cargarDatosConstanciaExistente(c); } catch {}
@@ -9401,7 +9427,7 @@ async function generarPDFConstancia() {
       bloqCanvas.height = altoBloqPx;
       bloqCanvas.getContext('2d').drawImage(canvas, 0, srcYpx, canvas.width, altoBloqPx, 0, 0, canvas.width, altoBloqPx);
       const bloqData = bloqCanvas.toDataURL('image/jpeg', 0.88);
-      paginas.push(bloqData);
+      if (paraFirmar) paginas.push(hojaCompletaPdf(bloqCanvas, bloqCanvas.width, bloqCanvas.height, { pdfW, pdfH, margin }));
       const altoEnPdf = altoBloqPx / escala; // alto real en pdf px
       pdf.addImage(bloqData, 'JPEG', margin, margin, imgW, altoEnPdf);
       srcYpx += altoBloqPx;
@@ -9409,7 +9435,11 @@ async function generarPDFConstancia() {
     }
     await agregarAnexoPlanillaCap(pdf, margin, hojasAnexo);
     for (const a of otrosAnexos) await agregarHojasAlPdf(pdf, margin, 'Anexo: ' + a.titulo, a.hojas);
-    return {pdf, nombre: 'Constancia_' + numero.replace(/[^a-zA-Z0-9_-]/g,'_') + '.pdf', numero, paginas: [...paginas, ...hojasAnexo, ...otrosAnexos.flatMap(a => a.hojas)]};
+    if (paraFirmar) {
+      paginas.push(...await hojasAnexoCompletas('Anexo: planilla de asistencia firmada', hojasAnexo, { pdfW, pdfH, margin }));
+      for (const a of otrosAnexos) paginas.push(...await hojasAnexoCompletas('Anexo: ' + a.titulo, a.hojas, { pdfW, pdfH, margin }));
+    }
+    return {pdf, nombre: 'Constancia_' + numero.replace(/[^a-zA-Z0-9_-]/g,'_') + '.pdf', numero, paginas};
   } finally {
     document.body.removeChild(contenedor);
   }
