@@ -5211,7 +5211,7 @@ async function cargarVisitasAdmin() {
       visitas = c.visitas; guardado = c.guardado;
     }
     if (filtroCliente) {
-      visitas = visitas.filter(v => (v.destinos||[]).some(d => (d.cliente_nombre||'').toLowerCase().includes(filtroCliente)));
+      visitas = visitas.filter(v => (v.destinos||[]).some(d => (d.cliente_nombre||'').toLowerCase().includes(filtroCliente)) || (v.constancias||[]).some(c => (c.establecimiento_sector||'').toLowerCase().includes(filtroCliente)));
       if (filtroEstado!=='todas' && filtroEstado!=='activas') {
         visitas = visitas.filter(v => v.estado===filtroEstado);
       }
@@ -5336,6 +5336,24 @@ function calAdminMostrarDia(fecha) {
 }
 
 
+// Constancias de la visita en su tarjeta (30/12/2026, pedido de Rogelio): también las de
+// empresas que no estaban programadas, y qué le falta a cada una.
+function estadoConstanciaVisita(c) {
+  if (c.firmada) return c.estado === 'enviada' ? ['✅ Firmada y enviada', 'var(--green)'] : ['✅ Firmada, falta mandar el PDF', 'var(--green)'];
+  if (c.firma_pedida === 'cambio') return ['✏ El cliente pidió un cambio', 'var(--orange)'];
+  if (c.firma_pedida) return ['⏳ Esperando la firma del cliente', 'var(--orange)'];
+  if (c.estado === 'enviada') return ['📤 Enviada sin la firma del cliente', 'var(--orange)'];
+  return c.estado === 'completada' ? ['Falta la firma del cliente', 'var(--orange)'] : ['✏ Borrador, sin firmar', 'var(--text2)'];
+}
+function htmlConstanciasVisita(v, puedeAbrir) {
+  if (!v.constancias?.length) return '';
+  return '<div style="margin:6px 0 10px">' + v.constancias.map(c => {
+    const [t, color] = estadoConstanciaVisita(c), nombre = String(c.establecimiento_sector || '').split(' — ')[0] || 'Sin empresa';
+    const dentro = `<span style="display:block;font-size:13px;font-weight:600;color:var(--text)">📋 ${escHtml(nombre)} <span style="font-weight:400;font-size:11px;color:var(--text2)">${escHtml(c.numero_informe)}</span></span><span style="display:block;font-size:12px;margin-top:2px;color:${color}">${t}</span>`;
+    const est = 'display:block;width:100%;text-align:left;background:var(--bg3);border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:6px;font-family:var(--font)';
+    return puedeAbrir ? `<button type="button" style="${est};cursor:pointer" onclick="abrirConstancia(${Number(v.id)}, { constanciaId: ${Number(c.id)}, numeroInforme: ${escHtml(JSON.stringify(c.numero_informe || ''))} })">${dentro}</button>` : `<div style="${est}">${dentro}</div>`;
+  }).join('') + '</div>';
+}
 function renderTarjetaVisita(v, esAdmin) {
   const colores={programada:'var(--accent)',en_curso:'var(--green)',completada:'var(--text3)',cancelada:'var(--red)',rechazada:'var(--red)',suspendida:'var(--orange)',pendiente_aprobacion:'#b464ff'};
   const labels={programada:'Programada',en_curso:'En curso',completada:'Completada',cancelada:'Cancelada',rechazada:'Rechazada',suspendida:'Suspendida',pendiente_aprobacion:'Pendiente aprobación'};
@@ -5415,6 +5433,7 @@ function renderTarjetaVisita(v, esAdmin) {
         ${mostrarBoton?'<button class="btn btn-sm btn-success" style="padding:3px 8px;font-size:11px" onclick="marcarLlegadaDestino('+v.id+','+d.id+')">📍 Llegué</button>':''}
       </div>`;
     }).join('')}
+    ${htmlConstanciasVisita(v, puedeConstancia)}
     ${recursos.length?'<div style="font-size:12px;color:var(--text2);margin-bottom:6px">🔧 '+recursos.map(r=>r.nombre).join(', ')+'</div>':''}
     <div style="display:flex;gap:12px;font-size:12px;color:var(--text2);margin-bottom:8px">
       ${v.km_estimados?'<span>🛣 Est: '+v.km_estimados+' km</span>':''}

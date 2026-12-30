@@ -2,6 +2,7 @@ const router  = require('express').Router();
 const db      = require('../db');
 const { auth, soloAdmin } = require('../middleware/auth');
 const jornada = require('../services/jornadaService');
+const Firma = require('../services/firmaConstancia');
 
 // ── HELPERS DE FECHA/HORA ARGENTINA (el servidor en Railway corre en UTC; no usar new Date() directo) ──
 // Argentina es UTC-3 todo el año (sin horario de verano), así que restamos 3hs al UTC del servidor.
@@ -181,12 +182,20 @@ router.get('/', auth, async (req, res) => {
   if (hasta) { params.push(hasta); where += ` AND v.fecha <= $${params.length}`; }
   if (visto_admin === 'false') { where += ` AND v.visto_admin = FALSE`; }
   if (estado) { params.push(estado); where += ` AND v.estado = $${params.length}`; }
+  // Constancias de cada visita y si están firmadas (30/12/2026). El técnico ve solo las suyas.
+  let suyas = '';
+  if (req.user.rol === 'empleado') { params.push(req.user.empleadoId || 0); suyas = ` AND c.empleado_id = $${params.length}`; }
   try {
+    await Firma.asegurarTablas();
     const { rows } = await db.query(`
       SELECT v.*, e.nombre as emp_nombre, e.apellido as emp_apellido, e.legajo,
         (SELECT json_agg(vd ORDER BY vd.orden) FROM public.visita_destinos vd WHERE vd.visita_id = v.id) as destinos,
         (SELECT json_agg(json_build_object('id', vr.id, 'recurso_id', vr.recurso_id, 'nombre', r.nombre, 'tipo', r.tipo))
          FROM public.visita_recursos vr JOIN public.recursos r ON r.id = vr.recurso_id WHERE vr.visita_id = v.id) as recursos,
+        (SELECT json_agg(json_build_object('id', c.id, 'numero_informe', c.numero_informe, 'estado', c.estado, 'establecimiento_sector', c.establecimiento_sector,
+           'firmada', EXISTS (SELECT 1 FROM public.constancia_firmas cf WHERE cf.constancia_id = c.id AND cf.tipo = 'cliente' AND cf.firma_svg IS NOT NULL),
+           'firma_pedida', ${Firma.PEDIDO_VIVO}) ORDER BY c.id)
+         FROM public.constancias c WHERE c.visita_id = v.id AND c.eliminada_en IS NULL${suyas}) as constancias,
         (SELECT json_agg(vg) FROM public.visita_gastos vg WHERE vg.visita_id = v.id) as gastos,
         (SELECT json_agg(json_build_object(
            'id', va.id, 'empleado_id', va.empleado_id,
